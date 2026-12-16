@@ -13,7 +13,15 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "site" / "data"
+# Supports both layouts this script ships in:
+#   upstream repo:      <root>/site/data
+#   embedded t1pwebsite: <root>/data  (chrome-linux-tracker/)
+if (ROOT / "site" / "data" / "meta.json").exists():
+    DATA = ROOT / "site" / "data"
+elif (ROOT / "data" / "meta.json").exists():
+    DATA = ROOT / "data"
+else:
+    DATA = ROOT / "site" / "data"
 
 
 def fail(msg: str) -> None:
