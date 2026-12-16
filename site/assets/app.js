@@ -41,6 +41,8 @@
       component: '',
       reward: '',          // '', 'paid', 'tbd', 'na', 'ge:1000', ...
       month: '',
+      from: '',
+      to: '',
       exploit: false,
       paidOnly: false,
     },
@@ -51,7 +53,18 @@
     leaderMode: 'type',
     releases: { onlySecurity: true, channel: '', platform: '' },
     theme: 'light',
+    // Live-check / local-only storage
+    today: { date: null, checkedAt: null, newCves: [], freshCves: [], status: 'idle', message: '' },
   };
+
+  const STORAGE_KEYS = {
+    seen: 'csl-seen-cves',
+    lastCheck: 'csl-last-check',
+    newCves: 'csl-new-cves',
+    fresh: 'csl-fresh-cves',
+  };
+  const FEED_API = 'https://chromereleases.googleblog.com/feeds/posts/default';
+  const CVE_RX = /CVE-\d{4}-\d+/g;
 
   // ── Small utilities ──────────────────────────────────────────────────
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -82,6 +95,402 @@
     el.classList.add('is-show');
     clearTimeout(toast._t);
     toast._t = setTimeout(() => el.classList.remove('is-show'), 2200);
+  }
+
+  // ── Local live-check (client-side only, never touches the repo) ──────
+  // The static dataset is refreshed by CI. A visitor can still ask this
+  // browser to check the public Chrome Releases feed for anything newer than
+  // the committed data. Results are stored only in localStorage (falling back
+  // to sessionStorage / memory) and merged into the current view locally.
+  function storeGet(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw != null) return JSON.parse(raw);
+    } catch {}
+    try {
+      const raw = sessionStorage.getItem(key);
+      if (raw != null) return JSON.parse(raw);
+    } catch {}
+    return fallback;
+  }
+  function storeSet(key, value) {
+    const raw = JSON.stringify(value);
+    try { localStorage.setItem(key, raw); return; } catch {}
+    try { sessionStorage.setItem(key, raw); } catch {}
+  }
+  function storeRemove(key) {
+    try { localStorage.removeItem(key); } catch {}
+    try { sessionStorage.removeItem(key); } catch {}
+  }
+
+  function loadTodayState() {
+    const t = state.today;
+    t.checkAt = storeGet(STORAGE_KEYS.lastCheck, null);
+    t.liveBugs = storeGet('csl-live-bugs', []);
+    if (!Array.isArray(t.liveBugs)) t.liveBugs = [];
+    t.freshCves = storeGet(STORAGE_KEYS.fresh, []);
+    if (!Array.isArray(t.freshCves)) t.freshCves = [];
+    t.seenCves = storeGet(STORAGE_KEYS.seen, null);
+    if (!Array.isArray(t.seenCves)) t.seenCves = null;
+    t.todayPosts = storeGet('csl-today-posts', []);
+    t.freshSet = t.freshCves.length ? new Set(t.freshCves) : null;
+  }
+  function saveTodayState() {
+    const t = state.today;
+    storeSet(STORAGE_KEYS.lastCheck, t.checkAt || null);
+    storeSet(STORAGE_KEYS.fresh, t.freshCves || []);
+    storeSet('csl-live-bugs', t.liveBugs || []);
+    storeSet('csl-today-posts', t.todayPosts || []);
+    if (t.seenCves) storeSet(STORAGE_KEYS.seen, t.seenCves);
+  }
+
+  function bugSearchString(b) {
+    return [b.cve, b.bug_id, b.bug_type, b.component, b.finder, b.finder_org, b.desc, b.reward_raw]
+      .filter(Boolean).join(' ').toLowerCase();
+  }
+
+  function normalizeLiveBug(raw) {
+    const b = raw;
+    b.cve_year = b.cve_year || Number((b.cve || '').split('-')[1]) || 0;
+    b.scope = b.scope || 'browser';
+    b.bug_family = b.bug_family || liveBugFamily(b.bug_type);
+    b.severity = b.severity || null;
+    b.bug_id = b.bug_id || null;
+    b.component = b.component || null;
+    b.desc = b.desc || '';
+    b.finder = b.finder || null;
+    b.finder_org = b.finder_org || null;
+    b.finder_note = b.finder_note || null;
+    b.reported_date = b.reported_date || null;
+    b.reward_state = b.reward_state || 'unknown';
+    b.reward_usd = b.reward_usd == null ? null : Number(b.reward_usd);
+    b.reward_raw = b.reward_raw || null;
+    b.exploit_wild = !!b.exploit_wild;
+    b.first_release_id = 0;
+    b.first_release_date = b.first_release_date || '';
+    b.last_release_date = b.last_release_date || b.first_release_date;
+    b.appearances = Array.isArray(b.appearances) ? b.appearances : [];
+    b.appearances_count = b.appearances.length || 1;
+    b.issue_url = b.bug_id ? `https://issues.chromium.org/issues/${b.bug_id}` : null;
+    b.nvd_url = `https://nvd.nist.gov/vuln/detail/${b.cve}`;
+    b.source_url = b.source_url || '';
+    b._live = true;
+    b._month = (b.first_release_date || '').slice(0, 7);
+    b._q = bugSearchString(b);
+    b._finderDisplay = b.finder || '—';
+    b._orgDisplay = b.finder_org || '';
+    return b;
+  }
+
+  function liveBugFamily(t) {
+    const l = (t || '').toLowerCase();
+    if (/(use after free|buffer overflow|out of bounds|type confusion|integer overflow|uninitialized|memory corruption|race|bad cast|off-by-one)/.test(l)) return 'Memory & concurrency';
+    if (/(authorization|policy|privilege|bypass|origin|security ui|ui misrepresentation)/.test(l)) return 'Access & policy';
+    if (/(validation|input|injection|encoding|crypto|certificate)/.test(l)) return 'Input & crypto';
+    if (/(information leak|disclosure|side-channel|observable)/.test(l)) return 'Disclosure';
+    if (t) return 'Logic & implementation';
+    return 'Unclassified';
+  }
+
+  function mergeLiveBugs() {
+    const live = state.today.liveBugs || [];
+    if (!live.length) return 0;
+    let added = 0;
+    for (const raw of live) {
+      if (!raw || !raw.cve || state.byCve.has(raw.cve)) continue;
+      const b = normalizeLiveBug({ ...raw });
+      state.bugs.unshift(b);
+      state.byCve.set(b.cve, b);
+      added++;
+    }
+    if (added) {
+      // ensure stable ordering by first release desc for default inserts
+      state.bugs.sort((a, b) => (a.first_release_date < b.first_release_date ? 1 : a.first_release_date > b.first_release_date ? -1 : a.cve < b.cve ? -1 : 1));
+    }
+    return added;
+  }
+
+  function clearLiveState() {
+    const t = state.today;
+    t.liveBugs = [];
+    t.freshCves = [];
+    t.freshSet = null;
+    t.seenCves = null;
+    t.checkAt = null;
+    t.todayPosts = [];
+    storeRemove('csl-live-bugs'); storeRemove('csl-fresh-cves'); storeRemove('csl-last-check'); storeRemove('csl-today-posts'); storeRemove('csl-seen-cves');
+    // Remove injected live rows from the in-memory view.
+    state.bugs = state.bugs.filter((b) => !b._live);
+    state.byCve = new Map(state.bugs.map((b) => [b.cve, b]));
+    buildFilterOptions(); syncFilterControls(); rebuildOrb(); updateChrome(); renderAll(); refreshFreshBar();
+    toast('Cleared local additions (static data unchanged)');
+  }
+
+  let jsonpSeq = 0;
+  function loadFeedJsonp(maxResults = 50, startIndex = 1) {
+    return new Promise((resolve, reject) => {
+      const cb = '__cslFeedCb' + (++jsonpSeq);
+      const script = document.createElement('script');
+      let done = false;
+      const cleanup = () => {
+        try { delete window[cb]; } catch { window[cb] = undefined; }
+        script.remove();
+        clearTimeout(timer);
+      };
+      const timer = setTimeout(() => { if (!done) { done = true; cleanup(); reject(new Error('Request timed out')); } }, 20000);
+      window[cb] = (data) => { if (done) return; done = true; cleanup(); resolve(data); };
+      script.onerror = () => { if (done) return; done = true; cleanup(); reject(new Error('Could not reach Chrome Releases feed')); };
+      script.src = `${FEED_API}?alt=json-in-script&max-results=${maxResults}&start-index=${startIndex}&callback=${cb}`;
+      document.head.appendChild(script);
+    });
+  }
+
+  function livePostText(content) {
+    // The feed's HTML carries inline style attributes from Blogger. Parsing it
+    // with DOMParser inherits this page's CSP and logs style-src-attr
+    // violations even though the document is inert, so strip presentation
+    // attributes before parsing (we only need the text).
+    const cleaned = (content || '')
+      .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/\sstyle\s*=\s*("[^"]*"|'[^']*')/gi, '')
+      .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*')/gi, '');
+    const doc = new DOMParser().parseFromString(cleaned, 'text/html');
+    doc.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+    doc.querySelectorAll('p,div,li,tr,h1,h2,h3,h4').forEach((el) => el.append('\n'));
+    return (doc.body.textContent || '').replace(/\u00a0/g, ' ').split('\n')
+      .map((x) => x.replace(/[ \t\r\f\v]+/g, ' ').trim()).filter(Boolean).join('\n');
+  }
+
+  function liveNormReward(raw) {
+    if (!raw) return [null, null, 'unknown'];
+    const r = String(raw).replace(/\s+/g, '').replace(/each$/i, '').toUpperCase();
+    if (r === 'N/A' || r === 'NA') return ['N/A', null, 'na'];
+    if (r === 'TBD' || r === 'TBA' || r === '$TBD' || r === '$TBA') return ['TBD', null, 'tbd'];
+    const m = /^\$([0-9][0-9,]*(?:\.[0-9]+)?)$/.exec(r);
+    if (m) { const val = Number(m[1].replace(/,/g, '')); return [`$${val.toLocaleString('en-US', { maximumFractionDigits: 0 })}`, val, 'paid']; }
+    return [raw, null, 'unknown'];
+  }
+
+  // Lightweight modern-bulletin parser for live feed entries. It only needs
+  // to extract the same core fields the static builder produces.
+  function parseLivePost(entry) {
+    const content = (entry.content && entry.content.$t) || '';
+    const text = livePostText(content);
+    if (!/CVE-\d{4}-\d+/.test(text)) return { cves: [], text };
+    const date = ((entry.published && entry.published.$t) || '').slice(0, 10);
+    const title = (entry.title && entry.title.$t) || '';
+    const url = (entry.link || []).find((l) => l.rel === 'alternate')?.href || '';
+    const tl = title.toLowerCase();
+    let channel = 'Other';
+    if (/long term support|\blts\b/.test(tl)) channel = 'LTS';
+    else if (/extended stable/.test(tl)) channel = 'Extended Stable';
+    else if (/stable/.test(tl)) channel = 'Stable';
+    else if (/beta/.test(tl)) channel = 'Beta';
+    else if (/dev/.test(tl)) channel = 'Dev';
+    let platform = 'Other';
+    if (/chromeos|chrome os/.test(tl)) platform = 'ChromeOS';
+    else if (/desktop/.test(tl)) platform = 'Desktop';
+    else if (/android/.test(tl)) platform = 'Android';
+    else if (/ios/.test(tl)) platform = 'iOS';
+    const cveRe = /CVE-\d{4}-\d+/g;
+    const ms = Array.from(text.matchAll(cveRe));
+    const out = [];
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i];
+      const cve = m[0];
+      const start = m.index;
+      const end = start + cve.length;
+      const prevEnd = i > 0 ? ms[i - 1].index + ms[i - 1][0].length : 0;
+      const pre = text.slice(Math.max(prevEnd, start - 500), start);
+      const nextStart = i + 1 < ms.length ? ms[i + 1].index : text.length;
+      let suf = text.slice(end, Math.min(nextStart, end + 700));
+      const cutMarkers = ['\nWe would also like', '\nMany of our security', '\nInterested in switching', '\nGoogle is aware that an exploit', '\nIf you have devices', '\nPlease see the', '\nAnd also:'];
+      let cut = suf.length;
+      for (const mk of cutMarkers) { const p = suf.indexOf(mk); if (p >= 0) cut = Math.min(cut, p); }
+      suf = suf.slice(0, cut);
+      // skip reference list entries inside "And also:"
+      const andAlso = text.indexOf('And also:');
+      if (andAlso >= 0 && start > andAlso) continue;
+      const rewardM = Array.from(pre.matchAll(/\[\s*(\$[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*each)?|\$TBD|\$TBA|N\/?A|TBD|TBA)\s*\]/gi));
+      const rewardRawIn = rewardM.length ? rewardM[rewardM.length - 1][1] : null;
+      const bidM = Array.from(pre.matchAll(/\[\s*(\d{4,12})\s*\]/g));
+      const bugId = bidM.length ? bidM[bidM.length - 1][1] : null;
+      const sevM = Array.from(pre.matchAll(/\b(Critical|High|Medium|Moderate|Low)\b/g));
+      const severity = sevM.length ? (sevM[sevM.length - 1][1] === 'Moderate' ? 'Medium' : sevM[sevM.length - 1][1]) : null;
+      const firstLine = (suf.split('\n')[0] || '').trim().replace(/^:\s*/, '');
+      let descPart = firstLine;
+      let reporter = null;
+      let reportedDate = null;
+      const repM = /Reported by\s+(.*?)\s+on\s+(\d{4}-\d{2}-\d{2})/.exec(descPart);
+      if (repM) {
+        reporter = repM[1].trim().replace(/^\[|\]$/g, '').trim() || null;
+        reportedDate = repM[2];
+        descPart = descPart.slice(0, repM.index).trim();
+      } else {
+        const dm = /\s+on\s+(\d{4}-\d{2}-\d{2})\s*$/.exec(descPart);
+        if (dm) { reportedDate = dm[1]; descPart = descPart.slice(0, dm.index).trim(); }
+      }
+      descPart = descPart.replace(/\s+/g, ' ').replace(/^:\s*/, '').replace(/[ .;]+$/, '');
+      if (/^\[/.test(descPart) || /^Google is aware/.test(descPart)) descPart = '';
+      let bugType = null, component = null;
+      if (descPart) {
+        const dm = /^(.*)\s+in\s+([^]+)$/.exec(descPart);
+        if (dm && dm[1].length <= 70) { bugType = dm[1].trim(); component = dm[2].trim().replace(/[ .;:]+$/, ''); }
+        else bugType = descPart;
+      }
+      const btAlias = { 'use-after-free': 'Use after free', 'use after free': 'Use after free', 'type confusion': 'Type confusion', 'race': 'Race condition', 'race condition': 'Race condition', 'out-of-bounds read': 'Out of bounds read', 'out of bounds read': 'Out of bounds read', 'out-of-bounds write': 'Out of bounds write', 'out of bounds write': 'Out of bounds write', 'buffer overflow': 'Buffer overflow', 'integer overflow': 'Integer overflow', 'use of uninitialized variable': 'Use of uninitialized variable', 'insufficient validation of untrusted input': 'Insufficient validation of untrusted input', 'incorrect authorization': 'Incorrect authorization', 'missing authorization': 'Missing authorization', 'insufficient policy enforcement': 'Insufficient policy enforcement', 'inappropriate implementation': 'Inappropriate implementation', 'improper input validation': 'Improper input validation', 'information leak': 'Information leak', 'side-channel information leakage': 'Side-channel information leakage', 'uninitialized resource': 'Uninitialized resource', 'incorrect security ui': 'Incorrect security UI', 'ui misrepresentation': 'UI misrepresentation' };
+      if (bugType) { const k = bugType.toLowerCase(); bugType = btAlias[k] || bugType; if (bugType.length < 4) bugType = descPart; }
+      let finder = reporter, finderOrg = null, finderNote = null;
+      if (reporter) {
+        let r = reporter.replace(/\s+for reporting.*$/i, '').trim();
+        const assisted = /^(.*?),\s*assisted by\s+(.+)$/i.exec(r);
+        if (assisted) { r = assisted[1].trim(); finderNote = 'assisted by ' + assisted[2].trim(); }
+        const foundBy = /^(?:Found by|Identified by)\s+(.+?)(?:\s+and triaged by\s+(.+))?$/i.exec(r);
+        if (foundBy) { r = foundBy[1].trim(); if (foundBy[2]) finderNote = 'triaged by ' + foundBy[2].trim(); }
+        const aff = /^(.*?)\s+(?:from|at|of)\s+(.+)$/i.exec(r);
+        if (aff && /(?:Security|Lab|University|Team|Google|Anthropic|Microsoft|Tencent|Research|Institute|Intern|depthfirst|VinFast|OpenAI|Mozilla|Meta|Apple|Palo Alto|STAR Labs|KAIST|Seoul|HexHive|XBOW|VRI|Neonix|KunLun|Amber|SYZD|DEVCORE|VNG|Vulcan|Qihoo|Kaspersky|Huawei|Cisco|NVIDIA|Qualcomm|Samsung|Sony|NEC|Fujitsu|Hitachi|MIT|CMU|Purdue|Georgia|ETH|EPFL)/i.test(aff[2])) { finder = aff[1].trim(); finderOrg = aff[2].trim(); } else finder = r;
+        if (finder && /^google$/i.test(finder)) finderOrg = finderOrg || 'Google';
+      }
+      const [rewardRaw, rewardUsd, rewardState] = liveNormReward(rewardRawIn);
+      const exploitWild = new RegExp(`exploit for\\s+${cve}\\s+exists in the wild`, 'i').test(text.replace(/\s+/g, ' '));
+      const flat = (s) => (s ? s.replace(/\s+/g, ' ').trim() : s);
+      out.push({
+        cve, cve_year: Number((cve.split('-')[1]) || 0), bug_id: bugId, severity, scope: 'browser',
+        bug_type: bugType, component, desc: descPart, finder, finder_org: finderOrg, finder_note: finderNote,
+        reported_date: reportedDate, reward_state: rewardState, reward_usd: rewardUsd, reward_raw: rewardRaw,
+        exploit_wild: exploitWild, first_release_date: date, last_release_date: date,
+        appearances: [{ release_id: 0, date, channel, platform, severity, reward_raw: rewardRaw, reward_state: rewardState, reward_usd: rewardUsd, reported_date: reportedDate }],
+        source_url: url, _live: true, _postTitle: title,
+      });
+    }
+    return { cves: out, text, date, title, url, channel, platform };
+  }
+
+  async function checkToday() {
+    const btn = $('#checkToday');
+    const label = $('#checkTodayText');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+    label.textContent = 'Checking…';
+    state.today.status = 'loading';
+    try {
+      const data = await loadFeedJsonp(50, 1);
+      const entries = (data.feed && data.feed.entry) || [];
+      const today = new Date().toISOString().slice(0, 10);
+      const knownStatic = new Set(state.bugs.filter((b) => !b._live).map((b) => b.cve));
+      const found = new Map();
+      const todayPosts = [];
+      let okayPosts = 0;
+      for (const entry of entries) {
+        const date = ((entry.published && entry.published.$t) || '').slice(0, 10);
+        const parsed = parseLivePost(entry);
+        if (date === today) {
+          todayPosts.push({ date, title: parsed.title, url: parsed.url, cves: parsed.cves.map((c) => c.cve), noCve: !parsed.cves.length });
+        }
+        if (parsed.cves.length) okayPosts++;
+        for (const b of parsed.cves) {
+          if (!found.has(b.cve)) found.set(b.cve, b);
+        }
+      }
+      // liveBugs stored locally: keep old ones plus anything new from the feed
+      const stored = new Map((state.today.liveBugs || []).map((b) => [b.cve, b]));
+      let newlyStored = 0;
+      for (const [cve, b] of found) {
+        if (knownStatic.has(cve)) continue;
+        if (!stored.has(cve)) { stored.set(cve, b); newlyStored++; }
+        else {
+          // refresh fields with newer feed content, keeping the newest bulletin link
+          const prev = stored.get(cve);
+          if ((b.first_release_date || '') >= (prev.first_release_date || '')) stored.set(cve, b);
+        }
+      }
+      state.today.liveBugs = Array.from(stored.values());
+      // "seen" tracking: fresh = live CVEs never seen by a previous check
+      const seen = new Set(state.today.seenCves || []);
+      const fresh = Array.from(stored.keys()).filter((cve) => !seen.has(cve));
+      // On the very first check, treat CVEs published after the static data's
+      // newest release (or today) as fresh; older live items were already seen.
+      const staticLast = state.meta?.range?.last_release || '';
+      let freshFinal;
+      if (!state.today.seenCves) {
+        freshFinal = Array.from(stored.values()).filter((b) => (b.first_release_date || '') > staticLast).map((b) => b.cve);
+      } else {
+        freshFinal = fresh;
+      }
+      for (const cve of found.keys()) seen.add(cve);
+      if (!state.today.seenCves) {
+        // mark all existing non-new live CVEs as seen already
+        for (const cve of stored.keys()) seen.add(cve);
+        for (const cve of freshFinal) seen.delete(cve);
+      }
+      state.today.seenCves = Array.from(seen);
+      state.today.freshCves = freshFinal;
+      state.today.freshSet = freshFinal.length ? new Set(freshFinal) : null;
+      state.today.todayPosts = todayPosts;
+      state.today.checkAt = new Date().toISOString();
+      state.today.status = 'done';
+      state.today.newlyStored = newlyStored;
+      // Persist all live items + state locally (localStorage, sessionStorage fallback)
+      saveTodayState();
+      mergeLiveBugs();
+      buildFilterOptions(); syncFilterControls(); rebuildOrb(); updateChrome(); refreshFreshBar(); renderAll();
+      const freshText = freshFinal.length ? `${freshFinal.length} new finding${freshFinal.length === 1 ? '' : 's'} since last check` : 'no new findings since last check';
+      const todayText = todayPosts.length
+        ? (todayPosts.some((p) => p.cves.length) ? `${todayPosts.length} post${todayPosts.length === 1 ? '' : 's'} today with new CVEs` : `${todayPosts.length} post${todayPosts.length === 1 ? '' : 's'} today, no CVEs`)
+        : 'no post today';
+      toast(`Checked live feed · ${todayText} · ${freshText}`);
+    } catch (err) {
+      state.today.status = 'error';
+      state.today.message = err.message || String(err);
+      toast(`Live check failed: ${state.today.message}`);
+      refreshFreshBar();
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('is-loading');
+      label.textContent = state.today.freshCves.length ? 'Check for new' : 'Check for new';
+      refreshFreshBar();
+    }
+  }
+
+  function refreshFreshBar() {
+    const bar = $('#freshBar');
+    if (!bar) return;
+    const t = state.today;
+    const badge = $('#newBadge');
+    const freshN = (t.freshCves || []).length;
+    if (badge) { badge.hidden = freshN === 0; badge.textContent = String(freshN); }
+    const liveN = (t.liveBugs || []).length;
+    if (!t.checkAt && !liveN) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const checked = t.checkAt ? new Date(t.checkAt) : null;
+    const checkedLabel = checked ? checked.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const parts = [];
+    if (t.status === 'error') parts.push(`Live check failed (${esc(t.message || 'network error')})`);
+    else {
+      parts.push(`Checked ${checked ? checked.toLocaleDateString() + ' ' + checkedLabel : '—'} (local only)`);
+      if (liveN) parts.push(`${liveN} live finding${liveN === 1 ? '' : 's'} not yet in the static data — stored in this browser only`);
+      else parts.push('no findings newer than the static data');
+      const todayPosts = t.todayPosts || [];
+      if (todayPosts.length) {
+        const withCve = todayPosts.filter((p) => (p.cves || []).length).length;
+        parts.push(`today: ${todayPosts.length} post${todayPosts.length === 1 ? '' : 's'}${withCve ? ` (${withCve} with CVEs)` : ' (no CVEs)'}`);
+      } else parts.push('no post today');
+      if (freshN) parts.push(`${freshN} new since previous check`);
+    }
+    $('#freshText').textContent = parts.join(' · ');
+    const viewBtn = $('#freshView');
+    viewBtn.hidden = freshN === 0;
+    if (freshN) viewBtn.textContent = `View ${freshN} new finding${freshN === 1 ? '' : 's'} →`;
+    // local additions section in Data tab
+    const local = $('#localState');
+    if (local) {
+      local.innerHTML = liveN
+        ? `<p><strong>${liveN}</strong> live finding${liveN === 1 ? '' : 's'} were added in this browser from the live feed and are not in the shared static files.</p><button class="btn btn--ghost" type="button" id="clearLocal">Clear local additions</button>`
+        : `<p class="ins-note">No local additions. Use <strong>Check for new</strong> in the header to query the live Chrome Releases feed; results stay in this browser's localStorage and never modify the repository.</p>`;
+      const clr = $('#clearLocal');
+      if (clr) clr.addEventListener('click', clearLiveState);
+    }
   }
 
   // ── Data load & normalization ────────────────────────────────────────
@@ -160,6 +569,9 @@
       if (f.finder_org && b.finder_org !== f.finder_org) continue;
       if (f.component && b.component !== f.component) continue;
       if (f.month && b._month !== f.month) continue;
+      if (f.from && (!b.first_release_date || b.first_release_date < f.from)) continue;
+      if (f.to && (!b.first_release_date || b.first_release_date > f.to)) continue;
+      if (state.today.freshSet && !state.today.freshSet.has(b.cve)) continue;
       if (f.exploit && !b.exploit_wild) continue;
       if (f.paidOnly && b.reward_state !== 'paid') continue;
       if (f.reward) {
@@ -305,12 +717,10 @@
           mk(type, 'bug_type', true, colorForSev(b.severity)),
         ], b);
       } else if (lens === 'month') {
-        const q = month !== 'Unknown'
-          ? month.slice(0, 4) + ' Q' + (Math.floor((Number(month.slice(5, 7)) - 1) / 3) + 1)
-          : 'Unknown';
-        const col = PALETTE[quarterIndex(q) % PALETTE.length];
+        const year = month !== 'Unknown' ? month.slice(0, 4) : 'Unknown';
+        const col = PALETTE[Number(year) % PALETTE.length || 0];
         add([
-          mk(q, 'quarter', false, col),
+          mk(year, 'year', false, col),
           mk(month, 'month', true, col),
           mk(type, 'bug_type', true, col),
         ], b);
@@ -443,6 +853,7 @@
         case 'finder_org': if ((row.finder_org || 'No organisation') !== n.data.name) return false; break;
         case 'finder_org_family': if ((orgFamily(row.finder_org) || 'No organisation') !== n.data.name) return false; break;
         case 'month': if ((row._month || 'Unknown') !== n.data.name) return false; break;
+        case 'year': if ((row._month || 'Unknown').slice(0, 4) !== n.data.name) return false; break;
         case 'quarter': {
           const mk = row._month || 'Unknown';
           const q = mk !== 'Unknown' ? mk.slice(0, 4) + ' Q' + (Math.floor((Number(mk.slice(5, 7)) - 1) / 3) + 1) : 'Unknown';
@@ -704,10 +1115,9 @@
     if (lens === 'severity') items = SEV_ORDER.map((s) => [s, colorForSev(s)]);
     else if (lens === 'reward') items = [['$30k+', ORB_COLORS.rust], ['$10k–29k', ORB_COLORS.ochre], ['$3k–9k', ORB_COLORS.moss], ['$1–2.9k', ORB_COLORS.teal], ['TBD', ORB_COLORS.slate], ['N/A', ORB_COLORS.grey]];
     else if (lens === 'type') items = Object.entries(TYPE_GROUP_COLOR).filter(([k]) => k !== 'Unclassified');
-    else if (lens === 'month') items = [['2026', ORB_COLORS.blue]];
+    else if (lens === 'month') items = [['Year', ORB_COLORS.blue], ['Month', ORB_COLORS.ochre]];
     else if (lens === 'finder') items = [['Organisation', ORB_COLORS.blue], ['Finder', ORB_COLORS.rust]];
     el.innerHTML = items.map(([name, c]) => `<span><i data-fill="${esc(c)}"></i>${esc(name)}</span>`).join('');
-    el.querySelectorAll('i[data-fill]').forEach((i) => { i.style.background = i.dataset.fill; });
   }
 
   function rebuildOrb() {
@@ -749,8 +1159,8 @@
   function renderTimeline(rows) {
     const el = $('#timeline');
     const months = [];
-    // derive month range from meta/releases: from 2026-01 to latest release month
-    const first = (state.meta?.range?.first_release || '2026-01-01').slice(0, 7);
+    // derive month range from meta/releases: from first release month to latest
+    const first = (state.meta?.range?.first_release || '2008-09-01').slice(0, 7);
     const last = (state.meta?.range?.last_release || new Date().toISOString().slice(0, 10)).slice(0, 7);
     const [fy, fm] = first.split('-').map(Number);
     const [ly, lm] = last.split('-').map(Number);
@@ -759,6 +1169,8 @@
       months.push(`${y}-${String(m).padStart(2, '0')}`);
       m++; if (m > 12) { m = 1; y++; }
     }
+    // Full history is ~220 months: show every month, but thin labels/ticks so
+    // the chart stays readable and fast. Compress to a dense SVG bar chart.
     const counts = new Map(months.map((k) => [k, 0]));
     const sevByMonth = new Map(months.map((k) => [k, { Critical: 0, High: 0, Medium: 0, Low: 0, None: 0 }]));
     for (const b of rows) {
@@ -768,43 +1180,77 @@
       const s = sevByMonth.get(k); s[b.severity || 'None']++;
     }
     const max = Math.max(1, ...months.map((k) => counts.get(k)));
-    el.innerHTML = '';
-    months.forEach((k) => {
+    const W = Math.max(600, months.length * 5);
+    const H = 118;
+    const barW = Math.max(2, (W / months.length) - 1.2);
+    let rects = '';
+    const sevKeys = ['Critical', 'High', 'Medium', 'Low', 'None'];
+    months.forEach((k, idx) => {
       const count = counts.get(k);
-      const sel = state.f.month === k;
-      const col = document.createElement('button');
-      col.type = 'button';
-      col.className = 'tl-col' + (sel ? ' is-active' : '') + (state.f.month && !sel ? ' is-dim' : '');
-      col.title = `${monthLong(k)} · ${fmtInt(count)} findings · click to filter`;
-      const bar = document.createElement('div');
-      bar.className = 'tl-bar';
-      const s = sevByMonth.get(k);
-      const totalH = count ? Math.max(3, Math.round((count / max) * 106)) : 0;
-      // stacked severity heights
-      const segs = ['Critical', 'High', 'Medium', 'Low', 'None'].filter((sv) => s[sv] > 0);
-      let used = 0;
-      segs.forEach((sv, i) => {
-        const seg = document.createElement('span');
-        seg.className = 'tl-seg';
-        let h;
-        if (i === segs.length - 1) h = totalH - used; else h = Math.round((s[sv] / count) * totalH);
-        seg.style.height = Math.max(1, h) + 'px';
-        seg.style.background = colorForSev(sv === 'None' ? null : sv);
-        bar.appendChild(seg); used += h;
-      });
-      const cnt = document.createElement('span');
-      cnt.className = 'tl-count'; cnt.textContent = count || '';
-      const lbl = document.createElement('span');
-      lbl.className = 'tl-month';
-      lbl.textContent = monthLabel(k).replace(' ', '\u00a0');
-      col.append(cnt, bar, lbl);
-      col.addEventListener('click', () => {
-        state.f.month = state.f.month === k ? '' : k;
-        state.page = 1; state.orbNode = null; clearOrbApplied();
-        syncFilterControls(); rebuildOrb(); updateUrl(); renderAll();
-      });
-      el.appendChild(col);
+      if (!count) return;
+      const totalH = Math.max(2, Math.round((count / max) * (H - 12)));
+      for (const sv of sevKeys) {
+        const segCount = sevByMonth.get(k)[sv];
+        if (!segCount) continue;
+        const h = Math.max(1, Math.round((segCount / count) * totalH));
+        // y from bottom up: accumulate later; simpler draw stacked via per-severity
+      }
     });
+    // Build stacked rects accurately
+    rects = '';
+    months.forEach((k, idx) => {
+      const count = counts.get(k);
+      if (!count) return;
+      const totalH = Math.max(2, Math.round((count / max) * (H - 12)));
+      let yCursor = H;
+      for (const sv of sevKeys) {
+        const segCount = sevByMonth.get(k)[sv];
+        if (!segCount) continue;
+        const h = Math.max(1, Math.round((segCount / count) * totalH));
+        yCursor -= h;
+        rects += `<rect x="${(idx * (W / months.length)).toFixed(2)}" y="${yCursor}" width="${barW.toFixed(2)}" height="${h}" fill="${colorForSev(sv === 'None' ? null : sv)}" data-month="${k}" class="${state.f.month === k ? 'is-active' : (state.f.month ? 'is-dim' : '')}"/>`;
+      }
+    });
+    // Year ticks (at January of each year)
+    let ticks = '';
+    months.forEach((k, idx) => {
+      if (!k.endsWith('-01')) return;
+      const x = (idx * (W / months.length)).toFixed(1);
+      ticks += `<line x1="${x}" y1="${H}" x2="${x}" y2="${H + 4}" stroke="currentColor" stroke-width="1" opacity=".35"/><text x="${Number(x) + 2}" y="${H + 14}" font-size="9" font-family="var(--font-mono)" fill="currentColor" opacity=".55">${k.slice(2, 4)}</text>`;
+    });
+    el.innerHTML = `<svg class="tlsvg" viewBox="0 0 ${W} ${H + 20}" preserveAspectRatio="none" role="img" aria-label="Findings by release month, stacked by severity">${rects}${ticks}</svg>`;
+    const svg = el.querySelector('svg');
+    svg.addEventListener('click', (ev) => {
+      const r = ev.target.closest('rect');
+      if (!r) return;
+      const k = r.getAttribute('data-month');
+      state.f.month = state.f.month === k ? '' : k;
+      state.f.from = ''; state.f.to = '';
+      state.page = 1; state.orbNode = null; clearOrbApplied();
+      syncFilterControls(); rebuildOrb(); updateUrl(); renderAll();
+    });
+    svg.addEventListener('pointermove', (ev) => {
+      const r = ev.target.closest('rect');
+      if (!r) return;
+      const k = r.getAttribute('data-month');
+      const c = counts.get(k) || 0;
+      if (!svg._tip) {
+        svg._tip = document.createElement('div');
+        svg._tip.className = 'tl-tip';
+        el.appendChild(svg._tip);
+      }
+      svg._tip.textContent = `${monthLong(k)} · ${fmtInt(c)} finding${c === 1 ? '' : 's'} · click to filter`;
+      const box = el.getBoundingClientRect();
+      svg._tip.hidden = false;
+    });
+    svg.addEventListener('pointerleave', () => { if (svg._tip) svg._tip.hidden = true; });
+    // Keep a simple footer summary for assistive tech and quick reading
+    const total = rows.length;
+    el.setAttribute('aria-label', `Findings by release month: ${months.length} months, ${fmtInt(total)} findings in current view`);
+    const note = document.createElement('div');
+    note.className = 'tl-note';
+    note.textContent = `${monthLong(first)} → ${monthLong(last)} · click a bar to filter that month · stacked by severity`;
+    el.appendChild(note);
   }
 
   function renderLeaders(rows) {
@@ -828,10 +1274,8 @@
         <span class="bar-rank">${String(i + 1).padStart(2, '0')}</span>
         <span class="bar-main">
           <span class="bar-line"><span class="bar-name">${esc(name)}</span><span class="bar-val">${fmtInt(v.count)} · ${((v.count / total) * 100).toFixed(1)}%${v.usd ? ' · ' + fmtUsd(v.usd) : ''}</span></span>
-          <span class="bar-track"><span class="bar-fill"></span></span>
+          <svg class="bar-track" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="0" width="${((v.count / max) * 100).toFixed(1)}" height="5" class="bar-fill"/></svg>
         </span>`;
-      const fill = btn.querySelector('.bar-fill');
-      if (fill) fill.style.width = `${(v.count / max) * 100}%`;
       btn.title = mode === 'type' ? `Filter bug type: ${name}` : `Filter finder: ${name}`;
       btn.addEventListener('click', () => {
         if (mode === 'type') state.f.bug_type = name; else state.f.finder = name;
@@ -874,6 +1318,9 @@
     if (f.component) add('component', 'component', f.component);
     if (f.reward) add('reward', 'reward', rewardLabel(f.reward));
     if (f.month) add('month', 'month', monthLong(f.month));
+    if (f.from) add('from', 'from', f.from);
+    if (f.to) add('to', 'to', f.to);
+    if (state.today.freshCves.length) add('fresh', 'new', `${state.today.freshCves.length} since last check`);
     if (f.exploit) add('exploit', 'flag', 'exploit in wild');
     if (f.paidOnly) add('paidOnly', 'flag', 'paid bounty');
     if (state.orbNode && state.orbNode.depth > 0) {
@@ -884,6 +1331,13 @@
       const k = btn.dataset.chip;
       if (k === 'orb') {
         state.orbNode = null; clearOrbApplied(); rebuildOrb();
+      } else if (k === 'fresh') {
+        state.today.freshCves = [];
+        state.today.freshSet = null;
+        saveTodayState();
+        refreshFreshBar();
+        rebuildOrb(); updateUrl(); renderAll();
+        return;
       } else if (k === 'exploit') f.exploit = false;
       else if (k === 'paidOnly') f.paidOnly = false;
       else if (k === 'scope') f.scope = 'browser';
@@ -953,8 +1407,8 @@
     $('#prevPage').disabled = state.page <= 1;
     $('#nextPage').disabled = state.page >= pages;
     $('#emptyState').hidden = total > 0;
-    $('#ledgerTable').style.display = total ? '' : 'none';
-    $('#pager').style.visibility = total ? '' : 'hidden';
+    $('#ledgerTable').classList.toggle('is-hidden', !total);
+    $('#pager').classList.toggle('is-invisible', !total);
 
     const groupLabel = state.groupBy ? {
       bug_type: 'bug type', bug_family: 'family', finder: 'finder', finder_org: 'organisation',
@@ -988,9 +1442,10 @@
       const reward = b.reward_state === 'paid' ? `<span class="reward--paid">${fmtUsd(b.reward_usd)}</span>` : b.reward_state === 'tbd' ? '<span class="reward--tbd">TBD</span>' : b.reward_state === 'na' ? '<span class="reward--na">N/A</span>' : '<span class="reward--na">—</span>';
       const scopeTag = b.scope !== 'browser' ? `<span class="scope-tag" title="Scope: ${esc(b.scope)}">${b.scope === 'third_party' ? '3P' : b.scope === 'reference' ? 'ref' : esc(b.scope)}</span>` : '';
       const exploitTag = b.exploit_wild ? '<span class="flag-exploit" title="Google is aware an exploit exists in the wild">ITW</span>' : '';
+      const liveTag = b._live ? '<span class="scope-tag scope-tag--live" title="Checked live from the Chrome Releases feed in this browser; not in the shared static data">LIVE</span>' : '';
       const desc = b.desc && b.desc !== b.bug_type ? `<span class="cell-desc">${esc(b.desc)}</span>` : '';
       html.push(`<tr data-cve="${esc(b.cve)}" class="${state.selectedCve === b.cve ? 'is-active' : ''}">
-        <td class="col-cve"><span class="cell-cve"><a href="#cve=${esc(b.cve)}" data-open="${esc(b.cve)}">${esc(b.cve)}</a>${exploitTag}${scopeTag}</span>${b.bug_id ? `<span class="cell-sub">bug ${esc(b.bug_id)}</span>` : ''}</td>
+        <td class="col-cve"><span class="cell-cve"><a href="#cve=${esc(b.cve)}" data-open="${esc(b.cve)}">${esc(b.cve)}</a>${exploitTag}${liveTag}${scopeTag}</span>${b.bug_id ? `<span class="cell-sub">bug ${esc(b.bug_id)}</span>` : ''}</td>
         <td class="col-sev"><span class="pill pill--${esc(sev)}">${esc(b.severity || '—')}</span></td>
         <td class="col-type">${esc(b.bug_type || '—')}${desc}</td>
         <td class="col-comp">${esc(b.component || '—')}</td>
@@ -1129,6 +1584,10 @@
     $('#fComponent').value = f.component;
     $('#fReward').value = f.reward;
     $('#fMonth').value = f.month;
+    $('#fFrom').value = f.from || '';
+    $('#fTo').value = f.to || '';
+    $$('#datePresets button').forEach((b) => b.classList.toggle('is-active', false));
+    $$('#dateYears button').forEach((b) => b.classList.toggle('is-active', f.from === b.dataset.year + '-01-01' && f.to === b.dataset.year + '-12-31'));
     $('#fExploit').checked = f.exploit;
     $('#fWithReward').checked = f.paidOnly;
     $('#globalSearch').value = f.q;
@@ -1157,6 +1616,41 @@
     on('#fComponent', 'component');
     on('#fReward', 'reward');
     on('#fMonth', 'month');
+    const applyDate = (from, to) => {
+      state.f.from = from || '';
+      state.f.to = to || '';
+      state.f.month = '';
+      state.page = 1; state.orbNode = null; state.orbApplied = {};
+      syncFilterControls(); rebuildOrb(); updateUrl(); renderAll();
+    };
+    $('#fFrom').addEventListener('change', (e) => { state.f.from = e.target.value; state.f.month = ''; state.page = 1; state.orbNode = null; state.orbApplied = {}; rebuildOrb(); updateUrl(); renderAll(); });
+    $('#fTo').addEventListener('change', (e) => { state.f.to = e.target.value; state.f.month = ''; state.page = 1; state.orbNode = null; state.orbApplied = {}; rebuildOrb(); updateUrl(); renderAll(); });
+    const todayStr = () => new Date().toISOString().slice(0, 10);
+    const shiftDays = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); };
+    const buildYears = () => {
+      const years = Array.from(new Set(state.bugs.map((b) => b._month.slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))).sort().reverse();
+      $('#dateYears').innerHTML = years.map((y) => `<button type="button" data-year="${y}">${y}</button>`).join('');
+      $$('#dateYears button').forEach((btn) => btn.addEventListener('click', () => {
+        const y = btn.dataset.year;
+        if (state.f.from === `${y}-01-01` && state.f.to === `${y}-12-31`) applyDate('', '');
+        else applyDate(`${y}-01-01`, `${y}-12-31`);
+      }));
+    };
+    buildYears();
+    $('#datePresets').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-preset]');
+      if (!btn) return;
+      const p = btn.dataset.preset;
+      const last = state.meta?.range?.last_release || todayStr();
+      $$('#datePresets button').forEach((b) => b.classList.toggle('is-active', b === btn));
+      if (p === 'all') applyDate('', '');
+      else if (p === 'today') applyDate(todayStr(), todayStr());
+      else if (p === '7d') applyDate(shiftDays(6), todayStr());
+      else if (p === '30d') applyDate(shiftDays(29), todayStr());
+      else if (p === '90d') applyDate(shiftDays(89), todayStr());
+      else if (p === 'year') applyDate(`${todayStr().slice(0, 4)}-01-01`, `${todayStr().slice(0, 4)}-12-31`);
+      else if (p === 'lastyear') { const y = Number(todayStr().slice(0, 4)) - 1; applyDate(`${y}-01-01`, `${y}-12-31`); }
+    });
     $('#fExploit').addEventListener('change', (e) => { state.f.exploit = e.target.checked; state.page = 1; rebuildOrb(); updateUrl(); renderAll(); });
     $('#fWithReward').addEventListener('change', (e) => { state.f.paidOnly = e.target.checked; state.page = 1; rebuildOrb(); updateUrl(); renderAll(); });
 
@@ -1172,7 +1666,7 @@
 
     $('#emptyReset').addEventListener('click', () => $('#resetFilters').click());
     $('#resetFilters').addEventListener('click', () => {
-      state.f = { q: '', scope: 'browser', severity: '', bug_type: '', bug_family: '', finder: '', finder_org: '', component: '', reward: '', month: '', exploit: false, paidOnly: false };
+      state.f = { q: '', scope: 'browser', severity: '', bug_type: '', bug_family: '', finder: '', finder_org: '', component: '', reward: '', month: '', from: '', to: '', exploit: false, paidOnly: false };
       state.orbNode = null;
       state.orbApplied = {};
       state.page = 1;
@@ -1285,7 +1779,7 @@
     $('#inspector').classList.add('is-open');
     $('#inspector').setAttribute('aria-hidden', 'false');
     $('#scrim').hidden = false;
-    $('#insEyebrow').textContent = `${b.bug_family || 'Finding'} · ${b.scope}`;
+    $('#insEyebrow').textContent = `${b._live ? 'Live · local only · ' : ''}${b.bug_family || 'Finding'} · ${b.scope}`;
     $('#insTitle').textContent = b.cve;
     const sev = b.severity || 'None';
     const rewardLine = b.reward_state === 'paid' ? `${fmtUsd(b.reward_usd)} <span class="ins-note">(${esc(b.reward_raw || '')})</span>` : b.reward_state === 'tbd' ? 'TBD (not disclosed at posting)' : b.reward_state === 'na' ? 'N/A (no reward / internal)' : 'Not printed';
@@ -1385,7 +1879,8 @@
     const f = state.f;
     if (f.q) p.set('q', f.q);
     if (f.scope && f.scope !== 'browser') p.set('scope', f.scope);
-    for (const k of ['severity', 'bug_type', 'bug_family', 'finder', 'finder_org', 'component', 'reward', 'month']) if (f[k]) p.set(k, f[k]);
+    for (const k of ['severity', 'bug_type', 'bug_family', 'finder', 'finder_org', 'component', 'reward', 'month', 'from', 'to']) if (f[k]) p.set(k, f[k]);
+    if (state.today.freshCves.length) p.set('fresh', '1');
     if (f.exploit) p.set('exploit', '1');
     if (f.paidOnly) p.set('paid', '1');
     if (state.lens !== 'type') p.set('lens', state.lens);
@@ -1405,7 +1900,8 @@
     state.view = VIEWS.includes(p.get('view')) ? p.get('view') : 'overview';
     if (p.has('q')) f.q = p.get('q');
     if (p.has('scope')) f.scope = p.get('scope');
-    for (const k of ['severity', 'bug_type', 'bug_family', 'finder', 'finder_org', 'component', 'reward', 'month']) if (p.has(k)) f[k] = p.get(k);
+    for (const k of ['severity', 'bug_type', 'bug_family', 'finder', 'finder_org', 'component', 'reward', 'month', 'from', 'to']) if (p.has(k)) f[k] = p.get(k);
+    state._wantFresh = p.get('fresh') === '1';
     f.exploit = p.get('exploit') === '1';
     f.paidOnly = p.get('paid') === '1';
     if (p.has('group')) state.groupBy = p.get('group');
@@ -1451,9 +1947,8 @@
     ];
     $('#coverageList').innerHTML = cov.map(([label, n, total]) => {
       const pct = total ? (n / total) * 100 : 0;
-      return `<div class="cov-row"><span>${label}</span><span class="cov-row__val">${pct.toFixed(0)}% · ${fmtInt(n)}</span><div class="cov-row__bar"><div class="cov-row__fill${pct < 70 ? ' is-warn' : ''}" data-w="${pct.toFixed(1)}"></div></div></div>`;
+      return `<div class="cov-row"><span>${label}</span><span class="cov-row__val">${pct.toFixed(0)}% · ${fmtInt(n)}</span><svg class="cov-row__bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="0" width="${pct.toFixed(1)}" height="4" class="cov-row__fill${pct < 70 ? ' is-warn' : ''}"/></svg></div>`;
     }).join('') + `<p class="ins-note ins-note--top">Coverage is over all ${fmtInt(c.bugs_total)} canonical CVEs in the ledger, including compact Extended Stable entries that print only a bug id, severity and CVE.</p>`;
-    $('#coverageList').querySelectorAll('.cov-row__fill[data-w]').forEach((f) => { f.style.width = f.dataset.w + '%'; });
     const kv = [
       ['feed updated', meta.generated_at],
       ['first release', meta.range.first_release],
@@ -1496,14 +1991,28 @@
 
   function updateChrome() {
     const meta = state.meta;
-    const c = meta.counts;
-    $('#rangeText').textContent = `${meta.range.first_release} → ${meta.range.last_release}`;
+    // The static counts come from meta.json; local live additions are counted
+    // separately so the shared-data numbers stay trustworthy and visibly
+    // distinguish "checked in this browser" from "committed in the repo".
+    const bugs = state.bugs;
+    const browser = bugs.filter((b) => b.scope === 'browser');
+    const paid = browser.filter((b) => b.reward_state === 'paid');
+    const paidUsd = paid.reduce((s, b) => s + (b.reward_usd || 0), 0);
+    const exploit = browser.filter((b) => b.exploit_wild).length;
+    const live = bugs.filter((b) => b._live);
+    const liveBrowser = live.filter((b) => b.scope === 'browser');
+    const lastDates = bugs.map((b) => b.first_release_date).filter(Boolean).sort();
+    const firstDate = lastDates[0] || meta.range.first_release;
+    const lastDate = lastDates[lastDates.length - 1] || meta.range.last_release;
+    const liveText = live.length ? ` · +${live.length} live (local)` : '';
+    const liveBrowserText = liveBrowser.length ? ` · +${liveBrowser.length} live (local)` : '';
+    $('#rangeText').textContent = `${firstDate} → ${lastDate}${live.length ? ' · +local' : ''}`;
     $('#builtText').textContent = `feed updated ${meta.generated_at.slice(0, 10)}`;
-    $('#tickerRange').textContent = `${meta.range.first_release} → ${meta.range.last_release}`;
-    $('#tickerBugs').textContent = `${fmtInt(c.bugs_total)} CVEs · ${fmtInt(c.bugs_browser)} browser`;
-    $('#tickerPaid').textContent = `${fmtInt(c.bugs_with_paid_reward)} CVEs · ${fmtUsd(c.total_reward_usd)}`;
-    $('#tickerExploit').innerHTML = `<span class="hi">${fmtInt(c.bugs_exploit_wild)}</span>`;
-    $('#tickerLast').textContent = meta.range.last_release;
+    $('#tickerRange').textContent = `${firstDate} → ${lastDate}`;
+    $('#tickerBugs').textContent = `${fmtInt(browser.length)} browser CVEs${liveBrowserText}`;
+    $('#tickerPaid').textContent = `${fmtInt(paid.length)} CVEs · ${fmtUsd(paidUsd)}${live.length ? ' · local additions not priced' : ''}`;
+    $('#tickerExploit').innerHTML = `<span class="hi">${fmtInt(exploit)}</span>`;
+    $('#tickerLast').textContent = lastDate;
   }
 
   // ── Theme & global shortcuts ────────────────────────────────────────
@@ -1548,6 +2057,15 @@
     });
     $('#orbOpen').addEventListener('click', () => switchView('explore'));
     $('#leadersToggle').addEventListener('click', () => { state.leaderMode = state.leaderMode === 'type' ? 'finder' : 'type'; renderLeaders(sortedFiltered()); });
+    $('#checkToday').addEventListener('click', checkToday);
+    $('#freshView').addEventListener('click', () => {
+      if (!state.today.freshCves.length) return;
+      state.today.freshSet = new Set(state.today.freshCves);
+      state.f.from = ''; state.f.to = ''; state.f.month = '';
+      state.page = 1; state.orbNode = null; state.orbApplied = {};
+      syncFilterControls(); rebuildOrb(); switchView('explore'); renderAll();
+    });
+    $('#freshDismiss').addEventListener('click', () => { $('#freshBar').hidden = true; });
     $('#insClose').addEventListener('click', closeInspector);
     $('#scrim').addEventListener('click', closeInspector);
     $('#repoLink').addEventListener('click', (e) => { if ($('#repoLink').getAttribute('href') === 'https://github.com/') e.preventDefault(); });
@@ -1612,7 +2130,9 @@
       console.error(err);
       return;
     }
+    loadTodayState();
     readUrl();
+    mergeLiveBugs();
     buildFilterOptions();
     syncFilterControls();
     $('#orbClear').hidden = true;
@@ -1635,6 +2155,11 @@
     renderAll();
     orbHoverEnd();
     if (state._initialCve && state.byCve.has(state._initialCve)) openInspector(state._initialCve);
+    refreshFreshBar();
+    if (state._wantFresh && state.today.freshCves.length) {
+      state.today.freshSet = new Set(state.today.freshCves);
+      state._wantFresh = false;
+    }
 
     $('#loading').classList.add('is-done');
     setTimeout(() => { $('#loading').hidden = true; }, 320);

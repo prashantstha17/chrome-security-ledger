@@ -27,7 +27,7 @@ check_code /data/meta.json 200
 check_code /data/bugs-lite.json 200
 check_code /data/bugs.json 200
 check_code /data/releases.json 200
-check_code /data/chrome-releases-2026.sqlite 200
+check_code /data/chrome-releases.sqlite 200
 check_code /healthz 200
 check_code /.git/config 404
 check_code /does-not-exist 200   # SPA shell fallback

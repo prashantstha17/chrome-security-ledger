@@ -21,7 +21,17 @@ Google through the [Chromium issue tracker](https://issues.chromium.org/) or the
 | CI | data invariants, live-feed drift check, `pip-audit`, hadolint, Docker build, read-only smoke test, Trivy image + config scans with SARIF upload, HIGH/CRITICAL gate, CodeQL (JS + Python), gitleaks, dependency review on PRs |
 | Workflow permissions | top-level `contents: read`; only the refresh job opts into `contents: write`; Pages deploy uses OIDC (`pages: write`, `id-token: write`); `persist-credentials: false` on all checkouts |
 | Data automation | scheduled refresh rebuilds from the public Atom feed, validates, and only then commits a signed-off commit; no force push; concurrency group prevents races |
-| Static site | no runtime third-party requests, self-hosted fonts, CSP meta fallback for GitHub Pages, `esc()` on every data-derived string before `innerHTML` |
+| Static site | self-hosted fonts; no runtime requests except the opt-in **Check for new** JSONP call to `chromereleases.googleblog.com`; strict CSP allowing only that script origin; `esc()` on every data-derived string before `innerHTML` |
+
+## Client-side "Check for new" (local only)
+
+The header button runs entirely in the visitor's browser. It loads the public Chrome
+Releases feed through a JSONP `<script>` tag (Google's feed has no CORS headers, so JSONP
+is the only no-backend option), parses new bulletins client-side and stores results in
+`localStorage` (keys `csl-live-bugs`, `csl-fresh-cves`, `csl-last-check`, `csl-today-posts`).
+It never writes to GitHub, never sends data anywhere, and can be cleared from the **Data**
+tab ("Clear local additions"). The feed HTML is stripped of its inline style/event
+attributes before parsing so the page CSP stays clean.
 
 ## Why those refresh intervals
 

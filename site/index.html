@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chrome Security Ledger — 2026 vulnerability atlas</title>
-<meta name="description" content="A searchable ledger of Chrome security fixes published on the Chrome Releases blog in 2026, grouped by bug type, finder, component, severity and reward.">
+<title>Chrome Security Ledger — Chrome Releases vulnerability atlas</title>
+<meta name="description" content="A searchable ledger of every Chrome security fix published on the Chrome Releases blog since 2008, grouped by bug type, finder, component, severity, date range and reward.">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://chromereleases.googleblog.com; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://chromereleases.googleblog.com; object-src 'none'; base-uri 'self'; form-action 'self'">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2317191c'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23f4f2ec' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23c2410c'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/fonts/fonts.css">
 <link rel="stylesheet" href="assets/styles.css">
@@ -43,7 +43,12 @@
       <input id="globalSearch" type="search" placeholder="Search CVE, finder, component…" autocomplete="off" spellcheck="false" aria-label="Search the ledger">
       <kbd>/</kbd>
     </div>
-    <button class="iconbtn" id="themeToggle" type="button" title="Toggle light / dark theme" aria-label="Toggle light or dark theme">
+    <button class="btn checkbtn" id="checkToday" type="button" title="Check the live Chrome Releases feed for new security fixes (saved in this browser only)">
+      <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M16.5 3.5v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="checkTodayText">Check for new</span>
+      <span class="checkbtn__badge" id="newBadge" hidden>0</span>
+    </button>
+    <button class="iconbtn" id="themeToggle" type="button" title="Toggle light / dark theme (T)" aria-label="Toggle light or dark theme">
       <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><circle cx="10" cy="10" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 1.5v2.2M10 16.3v2.2M1.5 10h2.2M16.3 10h2.2M4 4l1.6 1.6M14.4 14.4L16 16M16 4l-1.6 1.6M5.6 14.4L4 16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
     </button>
   </div>
@@ -59,6 +64,14 @@
   <span class="ticker__label">EXPLOITED IN THE WILD</span><span id="tickerExploit">—</span>
   <span class="ticker__sep"></span>
   <span class="ticker__label">LAST RELEASE</span><span id="tickerLast">—</span>
+</div>
+
+<div class="freshbar" id="freshBar" hidden>
+  <span class="freshbar__dot" aria-hidden="true"></span>
+  <span id="freshText"></span>
+  <span class="freshbar__spacer"></span>
+  <button class="btn btn--text" id="freshView" type="button" hidden>View new findings →</button>
+  <button class="btn btn--text" id="freshDismiss" type="button" title="Dismiss">Dismiss</button>
 </div>
 
 <main id="main">
@@ -156,6 +169,23 @@
           <button class="btn btn--text" id="resetFilters" type="button">Reset all</button>
         </div>
         <div class="filters__group">
+          <div class="field">
+            <span class="field__label">Released between</span>
+            <div class="range">
+              <label class="range__side"><span>From</span><input type="date" id="fFrom" class="dateinput" aria-label="First release from date"></label>
+              <label class="range__side"><span>To</span><input type="date" id="fTo" class="dateinput" aria-label="First release to date"></label>
+            </div>
+            <div class="presets presets--years" id="dateYears" role="group" aria-label="Year presets"></div>
+            <div class="presets" id="datePresets" role="group" aria-label="Date presets">
+              <button type="button" data-preset="all">All</button>
+              <button type="button" data-preset="today">Today</button>
+              <button type="button" data-preset="7d">7d</button>
+              <button type="button" data-preset="30d">30d</button>
+              <button type="button" data-preset="90d">90d</button>
+              <button type="button" data-preset="year">This year</button>
+              <button type="button" data-preset="lastyear">Last year</button>
+            </div>
+          </div>
           <label class="field">
             <span class="field__label">Scope</span>
             <select id="fScope" class="select"></select>
@@ -296,16 +326,18 @@
     <div class="about-grid">
       <article class="card prose">
         <h2 class="page-title">How this ledger is built</h2>
-        <p>Every record comes from the public <a href="https://chromereleases.googleblog.com/" target="_blank" rel="noopener">Chrome Releases</a> blog, starting with the first 2026 post and running through the latest update. The build script reads the blog's Atom feed, parses each security-fix listing, and keeps one canonical record per CVE. If the same CVE is listed again in an Extended Stable, LTS or ChromeOS bulletin, that later listing is kept as an <em>appearance</em> rather than a duplicate bug.</p>
+        <p>Every record comes from the public <a href="https://chromereleases.googleblog.com/" target="_blank" rel="noopener">Chrome Releases</a> blog, covering every post from the first one in 2008 through the latest update. The build script reads the blog's Atom feed, parses each security-fix listing, and keeps one canonical record per CVE. If the same CVE is listed again in an Extended Stable, LTS or ChromeOS bulletin, that later listing is kept as an <em>appearance</em> rather than a duplicate bug.</p>
         <h3>What is in a record</h3>
         <ul>
           <li><strong>Identity:</strong> CVE, Chromium issue id (when printed), issue/NVD links.</li>
           <li><strong>Classification:</strong> normalized bug type, coarse family, affected component, severity, scope.</li>
           <li><strong>People:</strong> finder name and organisation parsed from the “Reported by …” text, plus the untouched raw reporter string.</li>
           <li><strong>Money:</strong> paid bounty in USD, or TBD / N/A exactly as printed.</li>
-          <li><strong>Time:</strong> date reported, first release, all release listings, release month.</li>
+          <li><strong>Time:</strong> date reported, first release, all release listings, release month, and a date-range filter (from/to + presets).</li>
           <li><strong>Impact:</strong> exploit-in-the-wild notices and release versions.</li>
         </ul>
+        <h3>Date range &amp; “Check for new”</h3>
+        <p>The Ledger has a <strong>Released between</strong> date filter (from/to inputs plus All, Today, 7d, 30d, 90d, This year, Last year and per-year presets); every date filter is reflected in the URL hash. The <strong>Check for new</strong> button in the header queries the public Chrome Releases feed directly from your browser via JSONP (allowed by the CSP for that origin only). Newly found CVEs are merged into your view with a <code>LIVE</code> tag, and the check timestamp, today’s post summary and findings new since your previous check are stored in this browser’s <code>localStorage</code> (falling back to <code>sessionStorage</code>). Nothing is written to the repository and other visitors never see local additions; use <em>Clear local additions</em> in the This browser card to reset.</p>
         <h3>Honest limitations</h3>
         <ul>
           <li>Some Extended Stable bulletins print only <code>[bug id] Severity CVE</code> with no title, reporter or bounty. Those records are kept, with blanks visible. Descriptions are missing for a small slice of findings for exactly this reason.</li>
@@ -320,7 +352,7 @@
           <a href="data/bugs.json" target="_blank" rel="noopener"><code>data/bugs.json</code><span>Full canonical records incl. appearances (~7.7 MB)</span></a>
           <a href="data/bugs-lite.json" target="_blank" rel="noopener"><code>data/bugs-lite.json</code><span>Compact columnar rows used by this UI (~2.7 MB)</span></a>
           <a href="data/releases.json" target="_blank" rel="noopener"><code>data/releases.json</code><span>All blog posts, versions, channels, CVE lists</span></a>
-          <a href="data/chrome-releases-2026.sqlite" download><code>data/chrome-releases-2026.sqlite</code><span>SQLite mirror with indexed bugs, releases, appearances</span></a>
+          <a href="data/chrome-releases.sqlite" download><code>data/chrome-releases.sqlite</code><span>SQLite mirror with indexed bugs, releases, appearances</span></a>
           <a href="data/schema.json" target="_blank" rel="noopener"><code>data/schema.json</code><span>Field documentation</span></a>
           <a href="data/schema.sql" target="_blank" rel="noopener"><code>data/schema.sql</code><span>SQLite DDL</span></a>
         </div>
@@ -341,6 +373,10 @@ LIMIT 15;</code></pre>
         <article class="card" id="coverageCard">
           <h2 class="card__title">Coverage</h2>
           <div id="coverageList" class="coverage"></div>
+        </article>
+        <article class="card">
+          <h2 class="card__title">This browser</h2>
+          <div id="localState"></div>
         </article>
         <article class="card">
           <h2 class="card__title">Build</h2>

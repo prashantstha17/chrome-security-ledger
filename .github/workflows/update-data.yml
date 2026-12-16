@@ -98,7 +98,7 @@ jobs:
           import json, hashlib, pathlib
           meta = json.loads(pathlib.Path("site/data/meta.json").read_text())
           c = meta["counts"]
-          p = pathlib.Path("site/data/chrome-releases-2026.sqlite")
+          p = pathlib.Path("site/data/chrome-releases.sqlite")
           digest = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
           print(f"range: {meta['range']['first_release']} .. {meta['range']['last_release']}")
           print(f"releases: {c['releases_all']} | security bulletins: {c['releases_security']}")

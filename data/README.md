@@ -8,7 +8,7 @@ Generated files live in `site/data/` because GitHub Pages serves the site from `
 | `site/data/bugs.json` | Canonical bug records keyed by CVE, with nested release appearances |
 | `site/data/bugs-lite.json` | Compact columnar rows used by the browser UI |
 | `site/data/releases.json` | Every Chrome Releases post in the range, with versions and CVE ids |
-| `site/data/chrome-releases-2026.sqlite` | SQLite mirror (tables `bugs`, `releases`, `appearances`, `release_cves`) |
+| `site/data/chrome-releases.sqlite` | SQLite mirror (tables `bugs`, `releases`, `appearances`, `release_cves`) |
 | `site/data/schema.json` | Field documentation |
 | `site/data/schema.sql` | SQLite DDL |
 
@@ -19,7 +19,7 @@ Generated files live in `site/data/` because GitHub Pages serves the site from `
 - **Bug family** is a coarse roll-up of type (Memory & concurrency, Access & policy, Input & crypto, Disclosure, Logic & implementation, Other).
 - **Finder** is the normalized name from the `Reported by …` line. **Organisation** is parsed from `from/at/of` or a parenthesised affiliation. The untouched `reporter_raw` is always kept.
 - **Reward** is the bracketed field before the bug id. `paid` has a numeric `reward_usd`; `TBD` and `N/A` are preserved as states.
-- **Scope**: `browser` for Chrome browser fixes, `third_party` for OS/kernel fixes in ChromeOS bulletins, `reference` for CVEs printed only in an `And also:` list. The UI defaults to browser.
+- **Scope**: `browser` for Chrome browser fixes, `third_party` for OS/kernel fixes in ChromeOS bulletins, `chromeos` for ChromeOS-platform fixes, `reference` for CVEs printed only in an `And also:` list or comma-separated bulk list. The UI defaults to browser.
 - **Appearance**: one listing of a CVE in a release bulletin. A CVE listed in Chrome Desktop, Extended Stable, LTS and ChromeOS is one bug with several appearances.
 
 ## Example SQL
@@ -63,6 +63,6 @@ python scripts/build_db.py          # fetches the public Atom feed, rebuilds sit
 python scripts/check_db.py          # invariant + spot checks
 ```
 
-The fetch stops once the feed reaches a post older than 2026-01-01, so the ledger grows
-automatically as new Chrome Releases posts appear. Commit the refreshed `site/data` files;
+The fetch walks the entire public feed back to the first post in 2008, so the ledger
+grows automatically as new Chrome Releases posts appear. Commit the refreshed `site/data` files;
 the static site needs no server code.

@@ -90,8 +90,20 @@ def main() -> None:
     if not sw or not sw["exploit_wild"]:
         fail("exploit-in-the-wild flag missing on CVE-2026-3909")
 
+    # Historical spot checks across the full feed (2008+).
+    hist = by_cve.get("CVE-2012-5145")
+    if not hist or hist["severity"] != "High" or hist["reward_usd"] != 1000 or hist["bug_type"] != "Use after free":
+        fail(f"historical CVE-2012-5145 parsed incorrectly: {hist}")
+    old = by_cve.get("CVE-2009-1441")
+    if not old or old["severity"] != "Critical":
+        fail(f"historical CVE-2009-1441 severity missing: {old}")
+    if meta["range"]["first_release"] >= "2010-01-01":
+        fail("dataset does not reach the early Chrome Releases history")
+    if len(releases) < 6000:
+        fail("expected the full Chrome Releases feed history (6000+ posts)")
+
     # ── SQLite mirror consistency ────────────────────────────────────
-    db_path = DATA / "chrome-releases-2026.sqlite"
+    db_path = DATA / "chrome-releases.sqlite"
     if db_path.exists():
         con = sqlite3.connect(db_path)
         q = lambda sql: con.execute(sql).fetchone()[0]

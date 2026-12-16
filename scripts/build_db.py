@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Chrome Releases 2026+ vulnerability ledger.
+"""Build the Chrome Releases full-history vulnerability ledger (every post since 2008).
 
 Fetches Chrome Releases blog posts from the public Blogger Atom feed, parses every
 CVE entry, deduplicates to one canonical bug per CVE while retaining each release
@@ -7,7 +7,7 @@ appearance, and writes static JSON files + a SQLite database for the website.
 
 Usage:
     python scripts/build_db.py
-    python scripts/build_db.py --feed-cache /tmp/feed2026
+    python scripts/build_db.py --feed-cache /tmp/feedall
 """
 from __future__ import annotations
 
@@ -30,12 +30,13 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE_DATA = ROOT / "site" / "data"
 FEED_URL = "https://chromereleases.googleblog.com/feeds/posts/default?alt=json&max-results=50&start-index={start}"
 BLOG_URL = "https://chromereleases.googleblog.com"
-YEAR_START = "2026-01-01"
+YEAR_START = "2008-01-01"
+OLD_FORMAT_CUTOFF = "2018-06-01"
 
 CVE_RE = re.compile(r"CVE-(\d{4})-(\d+)")
-SEVERITY_RE = re.compile(r"\b(Critical|High|Medium|Low)\b")
-REWARD_BRACKET_RE = re.compile(r"\[\s*(\$[0-9][0-9,]*(?:\.[0-9]+)?|\$TBD|\$TBA|N/?A|TBD|TBA)\s*\]", re.I)
-BUGID_BRACKET_RE = re.compile(r"\[\s*(\d{6,12})\s*\]")
+SEVERITY_RE = re.compile(r"\b(Critical|High|Medium|Moderate|Low)\b")
+REWARD_BRACKET_RE = re.compile(r"\[\s*(\$[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*each)?|\$TBD|\$TBA|N/?A|TBD|TBA)\s*\]", re.I)
+BUGID_BRACKET_RE = re.compile(r"\[\s*(\d{4,12})\s*\]")
 PLAIN_BUGID_RE = re.compile(r"(?<![\w.$-])(\d{7,12})(?![\w.\-])")
 
 FOOTER_MARKERS = [
@@ -213,7 +214,7 @@ def post_text(content: str) -> str:
 FEED_UPDATED: dict[str, str | None] = {"at": None}
 
 
-def fetch_posts(cache_dir: Path | None, max_pages: int = 60) -> list[dict]:
+def fetch_posts(cache_dir: Path | None, max_pages: int = 150) -> list[dict]:
     posts: list[dict] = []
     seen: set[str] = set()
     for page in range(max_pages):
@@ -262,7 +263,7 @@ def fetch_posts(cache_dir: Path | None, max_pages: int = 60) -> list[dict]:
                 link = (e.get("link") or [{}])[-1].get("href", "")
             if link in seen:
                 continue
-            # Keep every post from 2026 onward (rolling ledger).
+            # Keep the full Chrome Releases history (rolling ledger).
             if date >= YEAR_START:
                 seen.add(link)
                 author = ""
@@ -283,7 +284,7 @@ def fetch_posts(cache_dir: Path | None, max_pages: int = 60) -> list[dict]:
         print(f"  feed start={start}: {len(entries)} entries, oldest={oldest}, kept={len(posts)}")
         if oldest < YEAR_START:
             break
-        time.sleep(0.25)
+        time.sleep(0.05)
     # newest first
     posts.sort(key=lambda p: (p["date"], p["published"]), reverse=True)
     return posts
@@ -293,6 +294,7 @@ def parse_reward(raw: str | None):
     if raw is None:
         return None, None, "unknown"
     r = re.sub(r"\s+", "", raw).upper()
+    r = re.sub(r"EACH$", "", r)
     if r in ("N/A", "NA"):
         return "N/A", None, "na"
     if r in ("TBD", "TBA", "$TBD", "$TBA"):
@@ -301,6 +303,15 @@ def parse_reward(raw: str | None):
         val = float(r[1:].replace(",", ""))
         return f"${val:,.0f}", val, "paid"
     return raw, None, "unknown"
+
+
+def norm_severity(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    v = raw.strip().capitalize()
+    if v == "Moderate":
+        return "Medium"
+    return v if v in ("Critical", "High", "Medium", "Low") else None
 
 
 def split_org_and_finder(raw: str):
@@ -362,6 +373,7 @@ def normalize_org(org: str | None) -> str | None:
     if not org:
         return None
     o = re.sub(r"\s+", " ", org.strip(" [].,;")).strip()
+    o = re.split(r"\.[\s]+(?:The|This|We|Google Chrome)\b", o)[0].strip(" .,;")
     if o.lower() in ("the", "n/a", "none", "-", "unknown"):
         return None
     fixes = {
@@ -428,6 +440,7 @@ def norm_bug_type(raw: str | None) -> str | None:
 def norm_component(raw: str | None) -> str | None:
     if not raw:
         return None
+    raw = re.sub(r"^(?:the|a|an)\s+", "", raw.strip(), flags=re.I)
     # Do not strip trailing ")" here: components like "Linux kernel (ipv4)"
     # and "Web Authentication (Passkeys & Security Keys)" legitimately end in it.
     c = re.sub(r"\s+", " ", raw).strip(" .,:;")
@@ -531,6 +544,497 @@ def bug_family(bug_type: str | None) -> str:
     return "Other"
 
 
+# ── Older bulletin formats (2008–2018) ──────────────────────────────────────
+# Before mid-2018 Chrome Releases used several shapes:
+#   * "CVE: CVE-2008-5258" followed by prose / Severity: High / Credit: ...
+#   * "Severity: Critical" / "Credit: ..." blocks (2008–2010)
+#   * standalone "CVE-2009-2121: Buffer overflow ..." lines with a paragraph
+#   * "[$1000] [106672] High CVE-2011-3921: Use-after-free in animation frames.
+#      Credit to Boris Zbarsky of Mozilla." (2011–2018)
+#   * "[Windows only] [164490] Low CVE-2012-5154: ..." (platform tags)
+#   * occasional one-line prose mentions ("Updated libpng for CVE-2010-0205").
+# parse_old_post extracts those into the same occurrence shape as the modern
+# parser. It is intentionally conservative: if a CVE has no structured metadata
+# we keep the record with blanks rather than guessing.
+
+OLD_SEV_LINE_RE = re.compile(r"^\s*Severity\s*:\s*(Critical|High|Medium|Moderate|Low)\b", re.I)
+OLD_CREDIT_LINE_RE = re.compile(r"^\s*(?:Credit|Thanks)\s*:\s*(.+)$", re.I)
+OLD_CREDIT_INLINE_RE = re.compile(r"\bCredit(?:ed)?\s+to\s+(.+?)(?:\.\s|\.$|$)", re.I)
+OLD_HEADER_LINE_RE = re.compile(
+    r"^(?:\[\$?[^\]]*\]\s*)*"  # optional reward/platform brackets handled separately
+    r"(?:\[[^\]]*\]\s*)*"
+    r"(?:(?:Windows|Mac|Linux|Chrome ?OS|Android|iOS)\s*(?:only|/ ?\w+\s*only)?\s*)*"
+)
+OLD_FOOTER_RE = re.compile(
+    r"^(?:The full list|Full details|We would also|Many of our|Interested in|"
+    r"If you find|You can find|The bug \[|The bugs \[|Known Issues|"
+    r"Release notes|Want to know|If you have devices|"
+    r"Additional|In addition,|As usual,|"
+    r"Multiple vulnerabilities|Many of the above|Edited|Edit \d|"
+    r"Security Fixes?[: ]*$|Security Updates[: ]*$|Source:|$)",
+    re.I,
+)
+
+
+def _strip_brackets_prefix(line: str):
+    """Strip leading [platform only] / [reward] tags, returning (tags, rest)."""
+    tags = []
+    rest = line.strip()
+    while rest.startswith("["):
+        m = re.match(r"^\[([^\]]*)\]\s*(.*)$", rest)
+        if not m:
+            break
+        tags.append(m.group(1).strip())
+        rest = m.group(2).strip()
+    return tags, rest
+
+
+def _parse_reward_tag(tag: str) -> str | None:
+    t = tag.strip()
+    if re.fullmatch(r"\$[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*each)?", t, re.I):
+        return t
+    if t.upper() in ("$TBD", "TBD", "$TBA", "TBA", "N/A", "NA", "$N/A"):
+        return t.replace("$", "") if t.upper() in ("$N/A", "$TBD", "$TBA") else t
+    return None
+
+
+def _clean_old_desc(text: str) -> str:
+    t = re.sub(r"\s+", " ", text).strip()
+    t = re.sub(r"^[:\-–]\s*", "", t)
+    t = re.sub(r"\s*Credit(?:ed)?\s+to\s+.*$", "", t, flags=re.I)
+    t = re.sub(r"\s*Thanks\s+to\s+.*$", "", t, flags=re.I)
+    # Old bulletins often put "Severity: X" or "[$...] [id] High" after prose.
+    t = re.sub(r"\s+(?:Critical|High|Medium|Moderate|Low)\s*\[?\d{4,}\]?\s*$", "", t, flags=re.I)
+    t = re.sub(r"\s*\[?\$?\d[^\]]*\]?\s*\[\d+\].*$", "", t)
+    t = re.sub(r"\s+-\s*$", "", t)
+    t = re.sub(r"\s*\(\d{4,}\)\s*$", "", t)
+    t = re.sub(r"\s+for\s*$", "", t)
+    t = re.sub(r"\s+is vulnerable to\s*$", "", t)
+    t = re.sub(r"\s*\[(?:\$[^\]]*|\d{4,}\s*only|[^\]]*only)\]\s*", " ", t, flags=re.I)
+    t = re.sub(r"\s+", " ", t).strip(" .;:,")
+    return t
+
+
+def _old_bug_type_component(desc: str, severity_hint: str | None = None):
+    """Map old prose descriptions to a type and component when clear."""
+    d = desc.strip()
+    if not d:
+        return None, None
+    low = d.lower()
+    # explicit "<type> in <component>" (common 2011–2017)
+    if " in " in d:
+        bt, comp = d.rsplit(" in ", 1)
+        bt_c = norm_bug_type(bt)
+        comp_c = norm_component(comp)
+        # If the right side is a sentence tail, fall back to whole description.
+        if comp_c and len(bt) <= 60 and not re.search(r"\b(?:because|which|that|when|allows|could|where)\b", bt, re.I):
+            return bt_c, comp_c
+    # Known old type phrases at start of description.
+    starts = [
+        (r"^use[- ]after[- ]free\b", "Use after free"),
+        (r"^stale (?:pointer|font|node|style)", "Stale pointer"),
+        (r"^dangling pointer", "Dangling pointer"),
+        (r"^double[- ]free\b", "Double free"),
+        (r"^off[- ]by[- ](?:one|three)\b", "Off-by-one error"),
+        (r"^heap[- ](?:buffer[- ])?overflow\b", "Heap buffer overflow"),
+        (r"^stack[- ](?:buffer[- ])?overflow\b", "Stack buffer overflow"),
+        (r"^buffer overflow\b", "Buffer overflow"),
+        (r"^heap overflow\b", "Heap overflow"),
+        (r"^out[- ]of[- ]bounds (?:read|write|access|memory access|stack access)\b", None),
+        (r"^oob (?:read|write)\b", "Out of bounds access"),
+        (r"^integer overflow", "Integer overflow"),
+        (r"^type confusion\b", "Type confusion"),
+        (r"^bad cast\b", "Bad cast"),
+        (r"^race(?: condition)?\b", "Race condition"),
+        (r"^memory corruption\b", "Memory corruption"),
+        (r"^uninitiali[sz]ed", "Uninitialized use"),
+        (r"^information (?:leak|disclosure)\b", "Information leak"),
+        (r"^info(?:rmation)? leak\b", "Information leak"),
+        (r"^same[- ]origin(?: policy)? (?:bypass|violation)\b", "Same-origin bypass"),
+        (r"^cross[- ]origin (?:bypass|violation|script injection|access|policy violation)", "Cross-origin bypass"),
+        (r"^uxss\b|^universal xss\b", "Universal XSS"),
+        (r"^xss\b|^cross[- ]site scripting\b", "Cross-site scripting"),
+        (r"^url (?:bar )?spoof(?:ing)?\b|^address spoofing\b|^ui spoof(?:ing)?\b", "URL spoofing"),
+        (r"^clickjacking\b", "Clickjacking"),
+        (r"^csrf\b|^cross[- ]site request forgery\b", "Cross-site request forgery"),
+        (r"^privilege (?:elevation|escalation)\b", "Privilege escalation"),
+        (r"^crash\b|^browser crash\b|^denial of service\b", "Denial of service"),
+        (r"^directory traversal\b", "Path traversal"),
+        (r"^code injection\b|^script injection\b", "Code injection"),
+        (r"^insufficient (?:policy enforcement|validation|data validation)\b", None),
+        (r"^improper (?:input|state) validation\b", None),
+        (r"^missing (?:filename )?sanitization\b|^sanitize\b", "Improper input validation"),
+        (r"^incorrect (?:security ui|permissions?)\b", None),
+        (r"^extension (?:permission )?bypass\b", "Insufficient policy enforcement"),
+        (r"^input validation (?:error|issue|flaw)\b", "Improper input validation"),
+        (r"^(?:custom headers|.*\bCORS\b.*\bOPTIONS\b)", "CORS bypass"),
+        (r"^unauthori[sz]ed memory read\b", "Out of bounds read"),
+        (r"^stack consumption vulnerability\b", "Denial of service"),
+        (r"^various fixes\b|^fixes from internal audits\b|^multiple vulnerabilities in v8\b", "Unspecified vulnerability"),
+        (r"^bad extension\b|^extension\b.*\b(?:bypass|inject)", "Insufficient policy enforcement"),
+        (r"^possible (?:browser crash|crashes?)\b|^browser crash\b", "Denial of service"),
+        (r"^weak random\b", "Insufficient randomness"),
+        (r"^history sniffing\b|^cookie theft\b", "Information leak"),
+        (r"^origin confusion\b", "Origin validation error"),
+        (r"^insufficient (?:isolation|escaping|permission|permissions|checks?)\b", "Insufficient policy enforcement"),
+        (r"^incorrect (?:permissions?|security ui)\b", "Incorrect security UI"),
+        (r"^missing (?:filename )?sanitization\b", "Improper input validation"),
+        (r"^uninitiali[sz]ed[- ](?:value|memory|pointer)\b", "Uninitialized use"),
+        (r"^read from uninitialized pointer\b", "Uninitialized use"),
+        (r"^lifetime and (?:threading|re-?entrancy) issues\b", "Use after free"),
+        (r"^stale (?:style|font|node)\b", "Use after free"),
+    ]
+    m = re.match(r"^out[- ]of[- ]bounds (read and write|read|write|access|memory access|stack access)", low)
+    if m:
+        kind = m.group(1)
+        canon = {
+            "read and write": "Out of bounds read and write",
+            "read": "Out of bounds read",
+            "write": "Out of bounds write",
+            "access": "Out of bounds access",
+            "memory access": "Out of bounds memory access",
+            "stack access": "Out of bounds access",
+        }[kind]
+        return canon, None
+    for pat, canon in starts:
+        if re.search(pat, low):
+            if canon is None:
+                return norm_bug_type(d[:80]), None
+            return canon, None
+    # Keyword fallback for short titles / prose descriptions.
+    if re.search(r"\buniversal\s+xss\b|\buxss\b|\buXSS\b", d):
+        return "Universal XSS", None
+    if re.search(r"\bsame[- ]origin\b", low) and re.search(r"bypass|violation", low):
+        return "Same-origin bypass", None
+    if re.search(r"\bcross[- ]origin\b", low) and re.search(r"bypass|violation|injection|access", low):
+        return "Cross-origin bypass", None
+    if re.search(r"\bxss\b|cross[- ]site scripting", low):
+        return "Cross-site scripting", None
+    if re.search(r"spoof", low):
+        return "URL spoofing", None
+    if re.search(r"information leak|info leak|memory leak|history sniff|data leak|disclos", low):
+        return "Information leak", None
+    if re.search(r"use[- ]after[- ]free|stale (?:pointer|style|font|node)|dangling pointer|object corruption|corrupt node", low):
+        return "Use after free", None
+    if re.search(r"out[- ]of[- ]bounds|out of bounds", low):
+        return "Out of bounds access", None
+    if re.search(r"heap (?:buffer )?overflow", low):
+        return "Heap buffer overflow", None
+    if re.search(r"stack (?:buffer )?overflow", low):
+        return "Stack buffer overflow", None
+    if re.search(r"buffer overflow", low):
+        return "Buffer overflow", None
+    if re.search(r"integer (?:over|under)flow", low):
+        return "Integer overflow", None
+    if re.search(r"type confusion", low):
+        return "Type confusion", None
+    if re.search(r"memory corruption", low):
+        return "Memory corruption", None
+    if re.search(r"race condition|\brace\b|thread safety", low):
+        return "Race condition", None
+    if re.search(r"bypass", low):
+        return "Policy bypass", None
+    if re.search(r"denial of service|crashes?\b|\bcrash\b", low):
+        return "Denial of service", None
+    if re.search(r"vulnerability|vulnerabilit", low):
+        return "Unspecified vulnerability", None
+    return None, None
+
+
+def _clean_old_reporter(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    r = re.sub(r"\s+", " ", raw).strip(" .;")
+    r = re.sub(r"^(?:Thanks to|Credit to|Credit:)\s*", "", r, flags=re.I)
+    r = re.sub(r"\s+for (?:responsibly )?reporting.*$", "", r, flags=re.I)
+    r = re.sub(r"\s+reported through\s+.*$", "", r, flags=re.I)
+    r = re.sub(r"\s+of the Chromium development community.*$", "", r, flags=re.I)
+    r = re.sub(r"^(?:Found internally by|Original discovery by|This issue was found by)\s+", "", r, flags=re.I)
+    r = re.sub(r"^Original discovery by\s+(.+?)\s+of\s+[A-Z].*$", r"\1", r)
+    r = re.sub(r"\s+of\s+[^,]+,\s+[^,]+$", "", r)
+    r = re.sub(r"^(?:the\s+)?Google Chrome security team.*$", "Google Chrome Security Team", r, flags=re.I)
+    r = r.strip(" .;")
+    return r or None
+
+
+def parse_old_post(post: dict, release_id: int, release: dict, text: str, title_lower: str):
+    """Parse pre-mid-2018 bulletins. Returns a list of occurrence dicts."""
+    old_is_chromeos = ("chromeos" in title_lower or "chrome os" in title_lower) and "chrome browser security" not in text.lower()
+    ms = list(CVE_RE.finditer(text))
+    if not ms:
+        return []
+    occs: list[dict] = []
+    # Precompute line starts for block-aware extraction.
+    lines = text.split("\n")
+    line_starts = []
+    off = 0
+    for ln in lines:
+        line_starts.append(off)
+        off += len(ln) + 1
+
+    def line_index_at(pos: int) -> int:
+        # binary search
+        lo, hi = 0, len(line_starts) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if line_starts[mid] <= pos:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    for i, m in enumerate(ms):
+        cve = m.group(0)
+        cve_year = int(m.group(1))
+        li = line_index_at(m.start())
+        line = lines[li]
+        prev_end = ms[i - 1].end() if i > 0 else 0
+        pre_global = text[prev_end:m.start()]
+        pre_line = text[line_starts[li]:m.start()]
+
+        # ---- structured modern-ish bulletin line: [reward][bugid] Sev CVE: desc
+        tags, rest = _strip_brackets_prefix(line)
+        reward_tag = None
+        bug_id = None
+        for tg in tags:
+            rw = _parse_reward_tag(tg)
+            if rw:
+                reward_tag = rw
+            elif re.fullmatch(r"\d{4,12}", tg):
+                if bug_id is None:
+                    bug_id = tg
+            elif re.fullmatch(r"\$TBD|\$TBA|TBD|TBA|N/A|NA", tg, re.I):
+                reward_tag = tg
+        if bug_id is None:
+            for mt in BUGID_BRACKET_RE.finditer(pre_line):
+                bug_id = mt.group(1)
+        if reward_tag is None:
+            for mt in REWARD_BRACKET_RE.finditer(pre_line):
+                reward_tag = mt.group(1).strip()
+
+        # severity: on same line before CVE, or "Severity: X" after CVE in block
+        sev = None
+        msv = None
+        for mt in SEVERITY_RE.finditer(pre_line):
+            msv = mt
+            sev = norm_severity(mt.group(1))
+        severity = sev
+        reported_date = None
+        reporter_raw = None
+        desc_part = ""
+
+        # ---- determine whether this is a structured bulletin ("CVE-2011-...: desc")
+        # vs a standalone block ("CVE-2009-..." on its own line with prose below).
+        after_cve = line[m.end() - line_starts[li]:] if m.start() >= line_starts[li] else ""
+        inline_pos = line.find(cve)
+        # A CVE mentioned in the middle of a prose line (not a bulletin bullet)
+        # should not inherit unrelated lines from the block below it.
+        before_cve = line[:inline_pos].strip() if inline_pos > 0 else ""
+        prose_mention = (inline_pos > 0
+            and before_cve.upper() not in ("CVE:", "CVE", "CVE-")
+            and not re.search(r"\[\s*(?:\$|TBD|NA|N/A|\d{4,})", before_cve, re.I)
+            and not re.match(r"^(?:Critical|High|Medium|Moderate|Low)$", before_cve)
+            and not re.search(r"\b(?:Critical|High|Medium|Moderate|Low)\s*$", before_cve)
+            and not re.search(r"\]\s*(?:Critical|High|Medium|Moderate|Low)\s*$", before_cve))
+        # Two CVEs sharing one heading line ("CVE: CVE-2007-0048, CVE-2007-0045")
+        # both use the surrounding block prose, not the separator as a title.
+        same_line_other = bool(CVE_RE.search(line[line.find(cve) + len(cve):])) if cve in line else False
+        if same_line_other:
+            after_cve = ""
+        inline_desc = ""
+        if re.match(r"^\s*:", after_cve):
+            inline_desc = after_cve.split(":", 1)[1]
+            inline_desc = re.split(r"\.\s+Credit(?:ed)?\s+to\b|\.\s*Credit(?:ed)?\s+to\b", inline_desc, maxsplit=1, flags=re.I)[0]
+            inline_desc = re.split(r"\s+Credit(?:ed)?\s+to\b", inline_desc, maxsplit=1, flags=re.I)[0]
+        elif after_cve.strip():
+            # "CVE-2009-2121 Buffer overflow ..." or "CVE-2011-1290 [75712] High Memory corruption ..."
+            tail = after_cve.strip()
+            tail = re.sub(r"^\[[^\]]*\]\s*", "", tail)
+            tail = re.sub(r"^(Critical|High|Medium|Moderate|Low)\b\s*", "", tail, flags=re.I)
+            inline_desc = tail
+        if inline_desc:
+            desc_part = re.sub(r"\s+", " ", inline_desc).strip(" .;")
+            if re.match(r"^(?:High|Medium|Moderate|Low|Critical)\b\s*", desc_part):
+                desc_part = re.sub(r"^(?:High|Medium|Moderate|Low|Critical)\b\s*", "", desc_part)
+
+        # credit on the same line
+        if not reporter_raw:
+            mc = OLD_CREDIT_INLINE_RE.search(line)
+            if mc:
+                reporter_raw = clean_line(mc.group(1)).strip(" .;")
+        if not reported_date:
+            md = re.search(r"\bon\s+(\d{4}-\d{2}-\d{2})\b", line)
+            if md:
+                reported_date = md.group(1)
+
+        # ---- block scanning: lines after the CVE until next CVE / next section
+        next_cve_line = line_index_at(ms[i + 1].start()) if i + 1 < len(ms) else len(lines)
+        if prose_mention:
+            # Keep the containing line as description and skip block prose.
+            desc_part = line.strip()
+            desc_part = CVE_RE.sub("", desc_part).strip(" :-–")
+            desc_part = re.sub(r"^.*?\b(?:for|of|in|about)\s+", "", desc_part, flags=re.I) if re.search(r"\b(?:for|of|in|about)\s+$", line[:inline_pos], re.I) else desc_part
+            block_lines = []
+        else:
+            raw_block = lines[li + 1:next_cve_line] if next_cve_line > li + 1 else []
+            block_lines = []
+            for ln in raw_block:
+                if OLD_FOOTER_RE.match(ln.strip()):
+                    if not OLD_SEV_LINE_RE.match(ln) and not OLD_CREDIT_LINE_RE.match(ln):
+                        break
+                block_lines.append(ln)
+
+        # Metadata can also follow the CVE on the same line, e.g.
+        # "[$1337] CVE-2011-1290 [75712] High Memory corruption ...".
+        if not severity or bug_id is None:
+            after_meta = after_cve
+            if bug_id is None:
+                mb = re.match(r"^\s*\[(\d{4,12})\]", after_meta)
+                if mb:
+                    bug_id = mb.group(1)
+                    after_meta = after_meta[mb.end():]
+            if not severity:
+                ms2 = re.search(r"\b(Critical|High|Medium|Moderate|Low)\b", after_meta)
+                if ms2:
+                    severity = norm_severity(ms2.group(1))
+                    if desc_part:
+                        desc_part = re.sub(r"^\s*(?:Critical|High|Medium|Moderate|Low)\b\s*", "", desc_part, flags=re.I).strip()
+                        desc_part = re.sub(r"\s*\((?:Critical|High|Medium|Moderate|Low)\)\s*$", "", desc_part, flags=re.I).strip()
+
+        block_text = "\n".join(block_lines)
+        # severity/credit lines anywhere in the block
+        if not severity:
+            for ln in block_lines:
+                msvl = OLD_SEV_LINE_RE.match(ln)
+                if msvl:
+                    severity = norm_severity(msvl.group(1))
+                    break
+        if not reporter_raw:
+            # "Credit: ..." / "Thanks: ..." line
+            for ln in block_lines:
+                mcl = OLD_CREDIT_LINE_RE.match(ln)
+                if mcl:
+                    reporter_raw = clean_line(mcl.group(1)).strip(" .;")
+                    break
+            else:
+                # inline "Credit to ..." in block prose
+                mc = OLD_CREDIT_INLINE_RE.search(block_text)
+                if mc:
+                    reporter_raw = clean_line(mc.group(1)).strip(" .;")
+        if not reported_date:
+            md = re.search(r"\bon\s+(\d{4}-\d{2}-\d{2})\b", block_text)
+            if md:
+                reported_date = md.group(1)
+
+        # A "CVE: CVE-..." line often has its title on the preceding line.
+        if not desc_part:
+            for j in range(li - 1, max(-1, li - 4), -1):
+                prev_ln = lines[j].strip()
+                if not prev_ln:
+                    continue
+                if (OLD_SEV_LINE_RE.match(prev_ln) or OLD_CREDIT_LINE_RE.match(prev_ln)
+                        or re.match(r"^(?:Edit\b|Security|CVE:|Credit:|Severity:|More info|"
+                                    r"Mitigations?|Affected versions|Known Issues|Issue \d+|"
+                                    r"This release|Google Chrome|The ChromeOS|A new\b)", prev_ln, re.I)
+                        or prev_ln.endswith(":") or CVE_RE.search(prev_ln)):
+                    continue
+                if len(prev_ln) <= 120:
+                    desc_part = prev_ln
+                break
+
+        # If no description yet, take the first prose line of the block that is
+        # not metadata (Severity:/Credit:/More info/Mitigation/etc.).
+        if not desc_part and block_lines:
+            for ln in block_lines:
+                s_ln = ln.strip()
+                if not s_ln:
+                    continue
+                if (OLD_SEV_LINE_RE.match(s_ln) or OLD_CREDIT_LINE_RE.match(s_ln)
+                        or re.match(r"^(?:More info|Mitigations?|Affected versions|See |This issue|"
+                                    r"Note|Issue \d+|Severity|Credit|Thanks|http)\b", s_ln, re.I)):
+                    continue
+                if CVE_RE.search(s_ln):
+                    continue
+                desc_part = s_ln
+                break
+        # "See http..." or prose immediately after header title line for old blocks:
+        desc = _clean_old_desc(desc_part)
+        if len(desc) > 220:
+            desc = desc[:217].rstrip() + "…"
+
+        # If title line was merely a short phrase like "Memory corruption", that
+        # is the type; prose below is the longer description. Store the type in
+        # desc/type fields and keep the first prose sentence as a secondary note
+        # only if it is not metadata.
+        bug_type, component = _old_bug_type_component(desc)
+        # Normalize common old bug-type phrases to modern canonical labels.
+        if bug_type:
+            if re.search(r"^input validation", bug_type, re.I):
+                bug_type = "Improper input validation"
+            elif re.search(r"^stack consumption", bug_type, re.I):
+                bug_type = "Denial of service"
+            elif re.search(r"^unauthori[sz]ed memory read", bug_type, re.I):
+                bug_type = "Out of bounds read"
+            elif re.search(r"^stale|^dangling", bug_type, re.I):
+                bug_type = "Use after free"
+            elif re.search(r"^heap overflow$", bug_type, re.I):
+                bug_type = "Heap buffer overflow"
+            elif re.search(r"^off-by-three$", bug_type, re.I):
+                bug_type = "Off-by-one error"
+        if bug_type:
+            bt_low = bug_type.lower()
+            alias_map = {
+                "stale pointer": "Use after free",
+                "dangling pointer": "Use after free",
+                "heap overflow": "Heap buffer overflow",
+                "same-origin bypass": "Same-origin bypass",
+                "cross-origin bypass": "Cross-origin bypass",
+                "universal xss": "Universal XSS",
+                "uxss": "Universal XSS",
+                "uXSS": "Universal XSS",
+                "xss": "Cross-site scripting",
+                "cross-site scripting": "Cross-site scripting",
+                "url spoof": "URL spoofing",
+                "url spoofing": "URL spoofing",
+                "address spoofing": "URL spoofing",
+                "ui spoof": "URL spoofing",
+                "ui spoofing": "URL spoofing",
+                "off-by-one error": "Off-by-one error",
+                "off-by-three": "Off-by-one error",
+                "denial of service": "Denial of service",
+                "path traversal": "Path traversal",
+                "memory corruption": "Memory corruption",
+                "buffer error": "Buffer overflow",
+                "bad cast": "Bad cast",
+                "race": "Race condition",
+                "race condition": "Race condition",
+                "bad bounds check": "Insufficient validation of untrusted input",
+            }
+            bug_type = alias_map.get(bug_type.lower() if bug_type.lower() in alias_map else bug_type, bug_type)
+            bug_type = alias_map.get(bt_low, bug_type)
+        if not desc and inline_desc:
+            desc = _clean_old_desc(inline_desc)
+
+        # reference-style prose mention on a Dev channel / edit line: still a
+        # finding but almost all fields blank.
+        reward_raw, reward_usd, reward_state = parse_reward(reward_tag)
+        reporter_raw = _clean_old_reporter(reporter_raw)
+        finder, finder_org, finder_note = split_org_and_finder(reporter_raw) if reporter_raw else (None, None, None)
+        exploit_wild = bool(re.search(r"exploit for\s+" + re.escape(cve) + r"\s+exists in the wild", re.sub(r"\s+", " ", text), re.I))
+        occs.append({
+            "cve": cve, "cve_year": cve_year, "is_reference": False, "scope": "chromeos" if old_is_chromeos else "browser",
+            "section": "old", "meta_start": m.start(), "reward_raw_raw": reward_tag,
+            "bug_id": bug_id, "severity": severity, "start": m.start(), "end": m.end(),
+            "index": i, "desc": desc, "bug_type_raw": bug_type, "bug_type": bug_type,
+            "bug_family": bug_family(bug_type), "component": component,
+            "reporter_raw": reporter_raw, "finder": finder, "finder_org": finder_org,
+            "finder_note": finder_note, "reported_date": reported_date,
+            "reward_raw": reward_raw, "reward_usd": reward_usd, "reward_state": reward_state,
+            "exploit_wild": exploit_wild,
+        })
+    return occs
+
+
 def parse_post(post: dict, release_id: int) -> dict:
     text = post_text(post["content"])
     title = post["title"]
@@ -571,6 +1075,29 @@ def parse_post(post: dict, release_id: int) -> dict:
     exploit_cves = set(re.findall(r"exploit for\s+(CVE-\d{4}-\d+)\s+exists in the wild", flat, re.I))
     exploit_cves = {c.upper().replace("CVE-", "CVE-") for c in exploit_cves}
 
+    # Pre-2017-06 bulletins (and the occasional 2017–2018 post without
+    # "Reported by") use older layouts; parse them with a dedicated pass.
+    use_old = post["date"] < "2017-06-01" or (post["date"] < "2018-06-01" and "Reported by" not in text)
+    if use_old:
+        old_occs = parse_old_post(post, release_id, {}, text, tl)
+        release = {
+            "id": release_id,
+            "date": post["date"],
+            "title": title,
+            "url": post["url"],
+            "channel": channel,
+            "platform": platform,
+            "versions": versions,
+            "claimed_fixes": claimed,
+            "author": post.get("author") or None,
+            "is_security": len(old_occs) > 0,
+            "appearance_count": len(old_occs),
+            "unique_cve_count": len({o["cve"] for o in old_occs}),
+            "exploit_wild_count": len({o["cve"] for o in old_occs if o["exploit_wild"]}),
+            "_occurrences": old_occs,
+        }
+        return release
+
     # Section heading offsets for ChromeOS bulletins.
     heading_positions: list[tuple[int, str]] = []
     # Match headings as complete lines so "Security Fixes:" does not match inside
@@ -598,6 +1125,10 @@ def parse_post(post: dict, release_id: int) -> dict:
         prev_end = ms[i - 1].end() if i > 0 else 0
         pre = text[prev_end : m.start()]
         is_reference = and_also_pos >= 0 and m.start() > and_also_pos
+        # Comma/semicolon-separated CVE lists ("CVE-2023-21162, CVE-2023-21163")
+        # do not carry per-CVE metadata; mark as bulk references.
+        if i > 0 and re.fullmatch(r"[\s,;]+", pre or ""):
+            is_reference = True
         section = "default"
         for pos, key in heading_positions:
             if pos <= m.start():
@@ -614,10 +1145,14 @@ def parse_post(post: dict, release_id: int) -> dict:
                 scope = "android"
             elif section == "chrome_browser":
                 scope = "browser"
-            elif heading_positions:
-                scope = "browser"
+            elif section in ("security", "default"):
+                # For ChromeOS bulletins, fixes outside the browser subsection
+                # are OS/third-party fixes, not Chrome browser CVEs.
+                scope = "chromeos" if heading_positions else "browser"
             else:
                 scope = "browser"
+        if "chromeos" in tl and not any(k == "chrome_browser" for _, k in heading_positions):
+            scope = "chromeos"
         if is_reference:
             scope = "reference"
 
@@ -631,7 +1166,7 @@ def parse_post(post: dict, release_id: int) -> dict:
         bug_id = None
         bid_matches = list(BUGID_BRACKET_RE.finditer(pre))
         if bid_matches:
-            bm = bid_matches[-1]
+            bm = bid_matches[0]
             bug_id = bm.group(1)
             bugid_span = bm.span()
         else:
@@ -649,7 +1184,7 @@ def parse_post(post: dict, release_id: int) -> dict:
 
         sev_matches = list(SEVERITY_RE.finditer(pre))
         sev_match = sev_matches[-1] if sev_matches else None
-        severity = sev_match.group(1) if sev_match else None
+        severity = norm_severity(sev_match.group(1)) if sev_match else None
 
         if is_reference:
             meta_start = m.start()
@@ -749,7 +1284,11 @@ def parse_post(post: dict, release_id: int) -> dict:
         # Compact LTS bullets occasionally end with a glued next-bullet bug id
         # and severity (e.g. "...interface.439058242 Medium"). Strip that tail.
         desc_part = re.sub(r"\.?\d{7,12}\s+(?:Critical|High|Medium|Low)\s*$", "", desc_part, flags=re.I).strip()
+        desc_part = re.sub(r"\s*(?:\[(?:NA|N/A|TBD|\$?[0-9,]+)\]\s*)+.*$", "", desc_part, flags=re.I).strip() if re.search(r"\[(?:NA|N/A)\]", desc_part, re.I) else desc_part
+        desc_part = re.sub(r"\s+(?:Critical|High|Medium|Low)\s+Fixes(?:\s+for)?\s*$", "", desc_part, flags=re.I).strip()
         desc_part = re.sub(r"\s+Andy Wu\s+Google ChromeOS?\s*$", "", desc_part).strip()
+        desc_part = re.sub(r"\s+(?:Giuliana Pritchard|Luis Menezes|Alon Bajayo|Cole Brown|Durga Nallari)\s+Google Chrome\s?OS\s*$", "", desc_part, flags=re.I).strip()
+        desc_part = re.sub(r"\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}\s+Google Chrome\s?OS\s*$", "", desc_part).strip()
         # Drop suffixes that are just a leftover bug id / severity line from
         # compact bulletins (e.g. "504629701 High").
         if re.fullmatch(r"\d{7,12}\s+(Critical|High|Medium|Low)", desc_part, re.I):
@@ -836,12 +1375,59 @@ def parse_post(post: dict, release_id: int) -> dict:
                         component = norm_component(rem)
                     break
 
-        # For third-party entries where CVE is in prose e.g. "Fixes CVE-... text"
-        if o["scope"] != "browser" and not desc:
-            bug_type = bug_type or "Third-party advisory"
+        # For third-party/OS entries where CVE is in prose e.g. "Fixes CVE-... text"
+        if o["scope"] != "browser":
+            if not desc:
+                bug_type = bug_type or "OS/third-party fix"
+                bug_type_raw = bug_type
+            elif bug_type is None or len(bug_type) > 48 or re.search(
+                r"\b(?:impacted|platforms?|kernel|processor|driver|firmware|bootloader|chipset)\b", bug_type, re.I
+            ):
+                # Prose bullets such as "on impacted AMD platforms" or
+                # "in Linux Kernel" are OS/vendor advisories, not a browser
+                # vulnerability class.
+                if re.search(r"linux\s*kernel", desc, re.I):
+                    component = "Linux Kernel"
+                bug_type = "OS/third-party fix"
+                bug_type_raw = bug_type
+                if desc.lower().startswith(("on impacted", "in linux kernel", "fixes ", "fixes for ")):
+                    desc = desc if len(desc) <= 110 else desc[:107].rstrip() + "…"
+            elif not component and re.search(r"linux\s*kernel", desc or "", re.I):
+                component = "Linux Kernel"
+        if o["scope"] in ("chromeos", "third_party", "android") and bug_type and len(bug_type.split()) == 1 and re.search(r"linux|kernel|driver|firmware|platform|processor|amd|intel|mali|arm", (desc or "") + " " + bug_type, re.I):
+            bug_type = "OS/third-party fix"
+            bug_type_raw = bug_type
+        if o["scope"] in ("chromeos", "third_party", "android") and bug_type and (
+            len(bug_type) > 48 or re.search(r"\b(?:impacted|platforms?|Fixes|Linux Kernel|processor|driver|firmware)\b", bug_type, re.I)
+        ):
+            bug_type = "OS/third-party fix"
+            bug_type_raw = bug_type
+        # Reference/bulk list entries carry no per-CVE detail.
+        if o["scope"] == "reference":
+            desc = ""
+            bug_type = None
+            component = None
+            reporter_raw = None
+            finder = finder_org = finder_note = None
+            reported_date = None
+            reward_raw = None
+            reward_usd = None
+            reward_state = "unknown"
+            bug_id = None
+            severity = None
+            o.update(desc="", bug_type_raw=None, bug_type=None, bug_family="Unclassified",
+                     component=None, reporter_raw=None, finder=None, finder_org=None,
+                     finder_note=None, reported_date=None, reward_raw=None, reward_usd=None,
+                     reward_state="unknown", bug_id=None, severity=None, exploit_wild=False)
+            continue
 
         # finder + org
         finder, finder_org, finder_note = split_org_and_finder(reporter_raw) if reporter_raw else (None, None, None)
+        if finder_org:
+            finder_org = re.sub(r"\s+Google Chrome.*$", "", finder_org, flags=re.I).strip(" .,;") or None
+            finder_org = re.split(r"\s+(?:The|This|We)\s+[A-Z]", finder_org)[0].strip(" .,;") or None
+        if finder and finder_org and finder.lower() == finder_org.lower():
+            finder_org = None
         reward_raw, reward_usd, reward_state = parse_reward(o["reward_raw_raw"])
         exploit_wild = o["cve"] in exploit_cves or o["cve"].upper() in {x.upper() for x in exploit_cves}
         o.update(
@@ -1122,10 +1708,10 @@ def build(posts: list[dict], out_dir: Path, sqlite_path: Path | None = None, fee
         "coverage": coverage,
         "generated_from_posts": len(posts),
         "notes": [
-            "One canonical record per CVE; repeated security-fix listings across Stable, Extended Stable, LTS and ChromeOS releases are retained as appearances.",
-            "Rewards are as printed in Chrome release posts. TBD and N/A are preserved; paid reward is the maximum numeric amount disclosed for that CVE.",
-            "Finder/org fields are normalized heuristically from free-text 'Reported by' strings; check the raw reporter text before citing attribution.",
-            "Third-party OS/kernel fixes listed in ChromeOS bulletins are tagged with scope=third_party and are not Chrome browser bugs.",
+            "One canonical record per CVE across the full feed from 2008; repeated security-fix listings across Stable, Extended Stable, LTS and ChromeOS releases are retained as appearances.",
+            "Rewards are as printed in Chrome release posts (including old \"$X each\" and bare-USD forms). TBD and N/A are preserved; paid reward is the maximum numeric amount disclosed for that CVE.",
+            "Finder/org fields are normalized heuristically from free-text 'Reported by' / 'Credit to' / 'Thanks to' strings (pre-2017 posts use the older forms); check the raw reporter text before citing attribution.",
+            "Third-party OS/kernel fixes listed in ChromeOS bulletins are tagged scope=third_party or scope=chromeos and are not Chrome browser bugs.",
             "Exploit-in-the-wild flags come from 'Google is aware that an exploit for CVE-… exists in the wild' sentences.",
         ],
     }
@@ -1167,13 +1753,13 @@ def build(posts: list[dict], out_dir: Path, sqlite_path: Path | None = None, fee
     dump_json(out_dir / "bugs-lite.json", {"fields": lite_fields, "rows": lite_rows})
 
     schema = {
-        "description": "Normalized JSON database of Chrome security findings from Chrome Releases posts, 2026 onward.",
+        "description": "Normalized JSON database of Chrome security findings from all Chrome Releases posts (2008 onward).",
         "files": {
             "meta.json": "Build metadata, counts, coverage and notes. generated_at is the feed's last-updated time (deterministic across rebuilds).",
             "bugs.json": "Canonical bug records keyed by CVE with nested release appearances.",
             "bugs-lite.json": "Columnar compact version of bugs.json used by the static UI for fast startup.",
             "releases.json": "All Chrome Releases blog posts in range, chronological ids, versions and CVE ids.",
-            "chrome-releases-2026.sqlite": "Relational SQLite mirror of bugs, releases and appearances.",
+            "chrome-releases.sqlite": "Relational SQLite mirror of bugs, releases and appearances.",
         },
         "bug_fields": {
             "cve": "CVE identifier (primary key).",
@@ -1357,8 +1943,8 @@ def main():
     ap.add_argument("--no-sqlite", action="store_true")
     args = ap.parse_args()
     out = args.out
-    sqlite_path = None if args.no_sqlite else (args.sqlite or out / "chrome-releases-2026.sqlite")
-    print(f"Fetching Chrome Releases feed since {YEAR_START}...")
+    sqlite_path = None if args.no_sqlite else (args.sqlite or out / "chrome-releases.sqlite")
+    print(f"Fetching every Chrome Releases feed entry since {YEAR_START}...")
     posts = fetch_posts(args.feed_cache)
     print(f"Posts kept: {len(posts)} (oldest {min((p['date'] for p in posts), default='-')}, newest {max((p['date'] for p in posts), default='-')})")
     if not posts:
