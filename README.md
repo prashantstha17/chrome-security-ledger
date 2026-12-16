@@ -8,6 +8,12 @@ It turns the free-text security bulletins into a normalized, database-like
 structure — one canonical record per CVE, with every release listing kept as an
 *appearance* — and gives you an interactive radial atlas plus a filterable table.
 
+**Live site:** https://prashantstha17.github.io/chrome-security-ledger/ · **Source:** https://github.com/prashantstha17/chrome-security-ledger
+
+[![Deploy static site to Pages](https://github.com/prashantstha17/chrome-security-ledger/actions/workflows/pages.yml/badge.svg)](https://github.com/prashantstha17/chrome-security-ledger/actions/workflows/pages.yml)
+[![Refresh Chrome Releases database](https://github.com/prashantstha17/chrome-security-ledger/actions/workflows/update-data.yml/badge.svg)](https://github.com/prashantstha17/chrome-security-ledger/actions/workflows/update-data.yml)
+[![CI](https://github.com/prashantstha17/chrome-security-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/prashantstha17/chrome-security-ledger/actions/workflows/ci.yml)
+
 ![Chrome Security Ledger](docs/preview.png)
 
 > The static dataset covers every Chrome Releases post (2008 → latest); the UI also has a

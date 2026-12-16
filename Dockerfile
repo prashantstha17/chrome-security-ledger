@@ -60,7 +60,7 @@ FROM ${NGINX_IMAGE} AS runtime
 LABEL org.opencontainers.image.title="Chrome Security Ledger" \
       org.opencontainers.image.description="Static tracker of Chrome Releases security fixes, 2026 onward" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.source="https://github.com/OWNER/REPO" \
+      org.opencontainers.image.source="https://github.com/prashantstha17/chrome-security-ledger" \
       org.opencontainers.image.base.name="docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine3.24"
 
 # The image already runs as nginx (UID 101). Keep it that way.

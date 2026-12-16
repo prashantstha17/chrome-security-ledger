@@ -67,10 +67,10 @@ registry credentials.
 Verify a pulled image:
 
 ```bash
-cosign verify ghcr.io/OWNER/REPO/chrome-security-ledger:latest \
-  --certificate-identity-regexp '^https://github.com/OWNER/REPO/' \
+cosign verify ghcr.io/prashantstha17/chrome-security-ledger:latest \
+  --certificate-identity-regexp '^https://github.com/prashantstha17/chrome-security-ledger/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/OWNER/REPO/chrome-security-ledger:latest --repo OWNER/REPO
+gh attestation verify oci://ghcr.io/prashantstha17/chrome-security-ledger:latest --repo prashantstha17/chrome-security-ledger
 ```
 
 Kubernetes starter manifests live in `deploy/k8s/` (non-root UID 101, read-only

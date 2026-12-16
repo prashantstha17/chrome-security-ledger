@@ -26,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ledger
-          image: ghcr.io/OWNER/REPO/chrome-security-ledger:latest
+          image: ghcr.io/prashantstha17/chrome-security-ledger:latest
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
