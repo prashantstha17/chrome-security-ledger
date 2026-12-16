@@ -706,7 +706,8 @@
     else if (lens === 'type') items = Object.entries(TYPE_GROUP_COLOR).filter(([k]) => k !== 'Unclassified');
     else if (lens === 'month') items = [['2026', ORB_COLORS.blue]];
     else if (lens === 'finder') items = [['Organisation', ORB_COLORS.blue], ['Finder', ORB_COLORS.rust]];
-    el.innerHTML = items.map(([name, c]) => `<span><i style="background:${c}"></i>${esc(name)}</span>`).join('');
+    el.innerHTML = items.map(([name, c]) => `<span><i data-fill="${esc(c)}"></i>${esc(name)}</span>`).join('');
+    el.querySelectorAll('i[data-fill]').forEach((i) => { i.style.background = i.dataset.fill; });
   }
 
   function rebuildOrb() {
@@ -827,8 +828,10 @@
         <span class="bar-rank">${String(i + 1).padStart(2, '0')}</span>
         <span class="bar-main">
           <span class="bar-line"><span class="bar-name">${esc(name)}</span><span class="bar-val">${fmtInt(v.count)} · ${((v.count / total) * 100).toFixed(1)}%${v.usd ? ' · ' + fmtUsd(v.usd) : ''}</span></span>
-          <span class="bar-track"><span class="bar-fill" style="width:${(v.count / max) * 100}%"></span></span>
+          <span class="bar-track"><span class="bar-fill"></span></span>
         </span>`;
+      const fill = btn.querySelector('.bar-fill');
+      if (fill) fill.style.width = `${(v.count / max) * 100}%`;
       btn.title = mode === 'type' ? `Filter bug type: ${name}` : `Filter finder: ${name}`;
       btn.addEventListener('click', () => {
         if (mode === 'type') state.f.bug_type = name; else state.f.finder = name;
@@ -1167,6 +1170,7 @@
     search.addEventListener('input', applySearch);
     search.addEventListener('keydown', (e) => { if (e.key === 'Escape') { search.value = ''; applySearch(); search.blur(); } });
 
+    $('#emptyReset').addEventListener('click', () => $('#resetFilters').click());
     $('#resetFilters').addEventListener('click', () => {
       state.f = { q: '', scope: 'browser', severity: '', bug_type: '', bug_family: '', finder: '', finder_org: '', component: '', reward: '', month: '', exploit: false, paidOnly: false };
       state.orbNode = null;
@@ -1242,7 +1246,7 @@
             <a href="${esc(r.url)}" target="_blank" rel="noopener">Original post ↗</a>
             ${r.author ? `<span class="release__vers">by ${esc(r.author)}</span>` : ''}
             ${r.versions?.length ? `<span class="release__vers">versions: ${esc(r.versions.join(', '))}</span>` : ''}
-            ${cves.length ? `<button class="btn btn--ghost" type="button" data-rel-cves="${r.id}" style="height:26px;font-size:11.5px">Show ${fmtInt(cves.length)} CVEs in Ledger</button>` : ''}
+            ${cves.length ? `<button class="btn btn--ghost btn--sm" type="button" data-rel-cves="${r.id}">Show ${fmtInt(cves.length)} CVEs in Ledger</button>` : ''}
           </div>
           <div class="release__cves">${cves.slice(0, 200).map((c) => {
             const b = state.byCve.get(c);
@@ -1291,7 +1295,7 @@
     })();
     const apps = b.appearances.slice().reverse();
     $('#insBody').innerHTML = `
-      <div class="ins-desc"><strong>${esc(b.bug_type || 'Unclassified')}</strong>${b.component ? ` in <strong>${esc(b.component)}</strong>` : ''}${b.desc && b.desc !== b.bug_type ? `<div class="ins-note" style="margin-top:4px">Printed as: “${esc(b.desc)}”</div>` : ''}</div>
+      <div class="ins-desc"><strong>${esc(b.bug_type || 'Unclassified')}</strong>${b.component ? ` in <strong>${esc(b.component)}</strong>` : ''}${b.desc && b.desc !== b.bug_type ? `<div class="ins-note ins-note--top">Printed as: “${esc(b.desc)}”</div>` : ''}</div>
 
       <div class="ins-grid">
         <div class="ins-cell"><div class="ins-cell__k">Severity</div><div class="ins-cell__v"><span class="pill pill--${esc(sev)}">${esc(b.severity || 'not printed')}</span>${b.exploit_wild ? ' <span class="flag-exploit">IN THE WILD</span>' : ''}</div></div>
@@ -1447,8 +1451,9 @@
     ];
     $('#coverageList').innerHTML = cov.map(([label, n, total]) => {
       const pct = total ? (n / total) * 100 : 0;
-      return `<div class="cov-row"><span>${label}</span><span class="cov-row__val">${pct.toFixed(0)}% · ${fmtInt(n)}</span><div class="cov-row__bar"><div class="cov-row__fill${pct < 70 ? ' is-warn' : ''}" style="width:${pct}%"></div></div></div>`;
-    }).join('') + `<p class="ins-note" style="margin:6px 0 0">Coverage is over all ${fmtInt(c.bugs_total)} canonical CVEs in the ledger, including compact Extended Stable entries that print only a bug id, severity and CVE.</p>`;
+      return `<div class="cov-row"><span>${label}</span><span class="cov-row__val">${pct.toFixed(0)}% · ${fmtInt(n)}</span><div class="cov-row__bar"><div class="cov-row__fill${pct < 70 ? ' is-warn' : ''}" data-w="${pct.toFixed(1)}"></div></div></div>`;
+    }).join('') + `<p class="ins-note ins-note--top">Coverage is over all ${fmtInt(c.bugs_total)} canonical CVEs in the ledger, including compact Extended Stable entries that print only a bug id, severity and CVE.</p>`;
+    $('#coverageList').querySelectorAll('.cov-row__fill[data-w]').forEach((f) => { f.style.width = f.dataset.w + '%'; });
     const kv = [
       ['generated', meta.generated_at],
       ['first release', meta.range.first_release],
@@ -1632,7 +1637,7 @@
     if (state._initialCve && state.byCve.has(state._initialCve)) openInspector(state._initialCve);
 
     $('#loading').classList.add('is-done');
-    setTimeout(() => { $('#loading').style.display = 'none'; }, 320);
+    setTimeout(() => { $('#loading').hidden = true; }, 320);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

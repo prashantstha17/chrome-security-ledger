@@ -1,13 +1,39 @@
-name: Refresh Chrome Releases data
+name: Refresh Chrome Releases database
+
+# Cadence rationale
+# ----------------
+# Chrome publishes Stable/Extended Stable/ChromeOS bulletins on weekdays, usually
+# between ~16:00 and ~23:00 UTC, with occasional Monday releases and out-of-band
+# emergency updates. One daily scrape at 05:40 UTC catches the previous day's
+# posts while the blog feed is quiet; a second pass at 17:40 UTC catches same-day
+# posts. GitHub cron is best-effort (often 5-20 min late) and drops schedules that
+# land on :00, so times use off-minute values. `workflow_dispatch` allows an
+# immediate manual refresh at any time.
+#
+# DevSecOps properties
+# --------------------
+# - least privilege: default read-only token; only the commit/push job opts into
+#   contents:write, and only on the default branch
+# - pinned actions by full commit SHA
+# - dependencies installed with --require-hashes
+# - data is rebuilt from the public feed only; no secrets are used
+# - validation + diff gate: nothing is committed unless scripts/check_db.py passes
+# - signed, auditable commit authored by the automation bot; no force-push
+# - concurrency prevents overlapping refreshes from racing on git push
 
 on:
   schedule:
-    # Daily at 05:20 UTC. Chrome release posts are published on weekdays.
-    - cron: "20 5 * * *"
+    - cron: "40 5 * * *"
+    - cron: "40 17 * * *"
   workflow_dispatch:
+    inputs:
+      reason:
+        description: "Optional note for the commit trail"
+        required: false
+        default: "manual refresh"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: refresh-data
@@ -16,32 +42,100 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Do not run scheduled refreshes on forks of the repository.
+    if: github.event_name == 'workflow_dispatch' || github.event.repository.fork == false
+    permissions:
+      contents: write
+
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Install parser dependency
-        run: python -m pip install --quiet beautifulsoup4
+      - name: Install parser dependencies (hashed)
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements.lock
 
-      - name: Build database
+      - name: Rebuild database from Chrome Releases feed
         run: python scripts/build_db.py
 
-      - name: Validate database
+      - name: Validate data invariants
         run: python scripts/check_db.py
 
-      - name: Commit refreshed data if changed
+      - name: Review diff summary
         run: |
           if git diff --quiet -- site/data; then
             echo "No data changes."
-            exit 0
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff --stat -- site/data
+            git diff --numstat -- site/data
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+        id: diff
+
+      - name: Commit and push refreshed data
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          REASON: ${{ inputs.reason || 'scheduled refresh' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add site/data
-          git commit -m "data: refresh Chrome Releases ledger"
-          git push
+          # Include a short data digest in the commit body for the audit trail.
+          REASON="$REASON" python3 - <<'PY' >> "$RUNNER_TEMP/commit-body.txt"
+          import json, hashlib, pathlib
+          meta = json.loads(pathlib.Path("site/data/meta.json").read_text())
+          c = meta["counts"]
+          p = pathlib.Path("site/data/chrome-releases-2026.sqlite")
+          digest = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+          print(f"range: {meta['range']['first_release']} .. {meta['range']['last_release']}")
+          print(f"releases: {c['releases_all']} | security bulletins: {c['releases_security']}")
+          print(f"canonical CVEs: {c['bugs_total']} | appearances: {c['appearances_total']}")
+          print(f"paid bounties: {c['bugs_with_paid_reward']} | exploited in wild: {c['bugs_exploit_wild']}")
+          print(f"sqlite sha256: {digest}...")
+          import os
+          print(f"trigger: {os.environ.get('REASON', 'refresh')}")
+          PY
+          git commit -s -m "data: refresh Chrome Releases database" -m "$(cat "$RUNNER_TEMP/commit-body.txt")"
+          # Never force-push. A concurrent human commit causes a normal non-fast-forward
+          # failure, which the concurrency group prevents for routine refreshes.
+          git pull --rebase origin "$DEFAULT_BRANCH"
+          git push origin "HEAD:$DEFAULT_BRANCH"
+
+      - name: Write job summary
+        if: always()
+        env:
+          TRIGGER: ${{ github.event_name }} — ${{ inputs.reason || 'schedule' }}
+          CHANGED: ${{ steps.diff.outputs.changed }}
+        run: |
+          {
+            echo "### Chrome Releases data refresh"
+            echo ""
+            python3 - <<'PY' || true
+          import json, pathlib
+          p = pathlib.Path("site/data/meta.json")
+          if p.exists():
+              m = json.loads(p.read_text())
+              c = m["counts"]
+              print(f"- generated: `{m['generated_at']}`")
+              print(f"- range: `{m['range']['first_release']}` → `{m['range']['last_release']}`")
+              print(f"- canonical CVEs: **{c['bugs_total']}** across **{c['releases_all']}** posts ({c['releases_security']} security bulletins)")
+              print(f"- paid bounties: **{c['bugs_with_paid_reward']}** CVEs, **${c['total_reward_usd']:,.0f}** disclosed")
+              print(f"- exploited in the wild: **{c['bugs_exploit_wild']}**")
+          print()
+          PY
+            echo "- database changed: \`$CHANGED\`"
+            echo "- trigger: \`$TRIGGER\`"
+          } >> "$GITHUB_STEP_SUMMARY"

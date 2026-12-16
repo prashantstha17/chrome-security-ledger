@@ -1,0 +1,9 @@
+# Hashed lock for the database builder. Generated from PyPI wheels:
+#   python -m pip download --only-binary=:all: --no-deps beautifulsoup4==4.15.0 soupsieve==4.1.4 typing_extensions==4.16.0
+# Install with: pip install --require-hashes --no-deps -r requirements.lock
+beautifulsoup4==4.15.0 \
+    --hash=sha256:d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9
+soupsieve==4.1.4 \
+    --hash=sha256:03bbb16915c1e13a4746fdc84a97e5999888aae3208516604d7bfc786aba0aef
+typing_extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8

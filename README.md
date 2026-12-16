@@ -31,6 +31,66 @@ structure — one canonical record per CVE, with every release listing kept as a
 - Light/dark theme, self-hosted IBM Plex fonts, no external requests at runtime,
   no tracking, no framework build step.
 
+## Container & DevSecOps
+
+The repository ships a hardened, unprivileged container image and a CI/refresh
+pipeline designed around least privilege and supply-chain pinning.
+
+```bash
+make docker-build        # docker build -t chrome-security-ledger:local .
+make docker-test         # read-only container + header/data smoke test
+make docker-run          # http://127.0.0.1:8080
+make docker-scan         # trivy image + config (if trivy is installed)
+```
+
+Or with Compose:
+
+```bash
+docker compose up --build -d
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+Runtime hardening:
+
+- `nginx-unprivileged` 1.31 (Alpine), non-root UID 101, base pinned by digest
+- designed for `--read-only` with only a `noexec,nosuid` `/tmp` tmpfs
+- `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `pids_limit`,
+  memory and CPU limits in Compose
+- strict CSP (`default-src 'self'`, no inline script/style), `nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP/COEP,
+  HSTS and `server_tokens off`
+- `python:3.12.16-slim-bookworm` + dependencies from `requirements.lock` with
+  `--require-hashes`; only the static build output is copied to the runtime stage
+- `/healthz` for probes; no secrets baked in
+- the image is built from the committed `site/data` and runs the same
+  `check_db.py` validation as CI; no network fetch happens during build, and the
+  runtime is fully self-contained/offline
+
+CI & automation:
+
+| Workflow | What it does |
+| --- | --- |
+| `.github/workflows/ci.yml` | data invariants + live-feed drift check, `pip-audit`, hadolint, Docker build + read-only smoke test, Trivy image/config SARIF upload + HIGH/CRITICAL gate, CodeQL (JS + Python), gitleaks |
+| `.github/workflows/dependency-review.yml` | blocks PRs adding high-severity vulnerable deps or AGPL/GPL-3.0 |
+| `.github/workflows/update-data.yml` | **05:40 and 17:40 UTC daily** + manual: rebuilds the database, validates it, commits only when changed (with data digest in the commit body), writes a job summary, then Pages redeploys |
+| `.github/workflows/pages.yml` | deploys `site/` via GitHub Pages OIDC |
+| `.github/workflows/publish-image.yml` | on `v*` tags / manual: multi-arch GHCR push with provenance + SBOM, keyless cosign signature, attestation, Trivy gate |
+
+All third-party actions are pinned by full commit SHA, checkouts use
+`persist-credentials: false`, top-level workflow permissions are read-only, and
+only the refresh job opts into `contents: write` (skipped on forks). Refreshes
+never force-push.
+
+### Why 05:40 and 17:40 UTC?
+
+Chrome release bulletins land on weekdays in the late afternoon/evening UTC,
+with occasional Monday and out-of-band emergency posts. A morning pass catches
+the previous day's releases; an evening pass catches same-day posts. Off-minute
+cron values avoid GitHub's scheduling congestion on `:00`. Manual
+`workflow_dispatch` covers emergency releases. See
+[docs/DEVSECOPS.md](docs/DEVSECOPS.md) for cadence tuning and the full control
+matrix; [docs/SECURITY.md](docs/SECURITY.md) covers reporting and caveats.
+
 ## Hosting on GitHub Pages
 
 The whole site is static in `site/`:
@@ -92,14 +152,22 @@ field definitions, limitations and example SQL.
 ```
 scripts/build_db.py       fetch + parse + dedupe + write JSON/SQLite
 scripts/check_db.py       invariants and spot checks on generated data
+scripts/docker-smoke.sh   read-only container smoke test (headers, assets, data)
 scripts/screenshot.mjs    optional Playwright screenshot helper
+Dockerfile                multi-stage hardened image (Python builder -> nginx unprivileged)
+docker-compose.yml        read-only, cap-dropped local deployment
+deploy/                   nginx main/server/security-header config
+requirements.lock         hashed Python dependency lock for the builder
+Makefile                  data / check / docker / scan shortcuts
 site/index.html           single-page app shell
 site/assets/app.js        UI logic (vanilla JS + vendored d3-hierarchy)
 site/assets/styles.css    design system, light/dark themes, responsive
 site/assets/fonts/        self-hosted IBM Plex (OFL)
 site/assets/vendor/       d3-hierarchy v3.1.2 (ISC)
 site/data/                generated database files
-.github/workflows/        GitHub Pages deploy
+.github/workflows/        CI, data refresh, dependency review, Pages deploy
+docs/                     preview, DEVSECOPS.md, SECURITY.md
+deploy/k8s/               hardened starter manifests (non-root, RO rootfs, deny egress)
 ```
 
 ## Notes & caveats

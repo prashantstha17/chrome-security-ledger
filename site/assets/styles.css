@@ -595,3 +595,7 @@ main { max-width: 1500px; margin: 0 auto; padding: 18px 20px 56px; }
 .orb-kbd { margin: 0; font-size: 10.5px; color: var(--ink-3); line-height: 1.45; }
 .orb-kbd kbd { font-size: 9.5px; border: 1px solid var(--rule); border-radius: 2px; padding: 0 4px; background: var(--paper-2); color: var(--ink-2); }
 .sunburst path:focus-visible { outline: none; stroke: var(--ink); stroke-width: 2; }
+
+/* Utility classes replacing inline styles (CSP style-src 'self') */
+.btn--sm { height: 26px; font-size: 11.5px; }
+.ins-note--top { margin-top: 4px; }

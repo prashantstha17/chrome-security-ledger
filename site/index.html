@@ -6,6 +6,7 @@
 <title>Chrome Security Ledger — 2026 vulnerability atlas</title>
 <meta name="description" content="A searchable ledger of Chrome security fixes published on the Chrome Releases blog in 2026, grouped by bug type, finder, component, severity and reward.">
 <meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2317191c'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23f4f2ec' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23c2410c'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/fonts/fonts.css">
 <link rel="stylesheet" href="assets/styles.css">
@@ -254,7 +255,7 @@
           <div class="empty" id="emptyState" hidden>
             <p class="empty__title">No findings match these filters.</p>
             <p>Try removing a chip, clearing the circle selection, or broadening the scope.</p>
-            <button class="btn" type="button" onclick="document.getElementById('resetFilters').click()">Reset filters</button>
+            <button class="btn" type="button" id="emptyReset">Reset filters</button>
           </div>
         </div>
 

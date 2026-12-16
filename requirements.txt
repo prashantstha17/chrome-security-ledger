@@ -1,0 +1,2 @@
+# Runtime/build dependency for scripts/build_db.py (pinned; lock hashes in requirements.lock)
+beautifulsoup4==4.15.0
