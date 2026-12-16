@@ -18,6 +18,7 @@ const { chromium } = require('playwright-core');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const outPath = resolve(here, '..', 'docs', 'preview.png');
+mkdirSync(dirname(outPath), { recursive: true });
 const url = process.argv[2] || 'http://127.0.0.1:8000/';
 
 const browser = await chromium.launch({
@@ -38,5 +39,4 @@ await page.evaluate(() => {
 await page.waitForTimeout(400);
 await page.screenshot({ path: outPath });
 await browser.close();
-mkdirSync(dirname(outPath), { recursive: true });
 console.log(`wrote ${outPath}`);
