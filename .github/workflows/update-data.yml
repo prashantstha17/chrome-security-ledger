@@ -88,10 +88,20 @@ jobs:
         env:
           REASON: ${{ inputs.reason || 'scheduled refresh' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # Checkout runs with persist-credentials: false (least privilege), so the
+          # job-scoped GITHUB_TOKEN is passed explicitly to the one step that needs
+          # write access. It is only used in an in-memory git config header.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          trap 'rm -f "$RUNNER_TEMP/commit-body.txt"' EXIT
+          # Authenticate the push via an ephemeral extraheader in the local git
+          # config. The token never lands in the remote URL or command arguments;
+          # the config is discarded with the runner workspace.
+          # Requires job permission contents: write on the default branch.
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git add site/data
           # Include a short data digest in the commit body for the audit trail.
           REASON="$REASON" python3 - <<'PY' >> "$RUNNER_TEMP/commit-body.txt"
