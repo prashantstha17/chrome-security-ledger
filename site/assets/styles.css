@@ -649,3 +649,24 @@ main { max-width: 1500px; margin: 0 auto; padding: 18px 20px 56px; }
 
 .is-hidden { display: none !important; }
 .is-invisible { visibility: hidden; }
+
+/* ── Home time-range bar ─────────────────────────────────────────────── */
+.rangebar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 11px 14px; margin-bottom: 12px; }
+.rangebar__main { min-width: 150px; }
+.rangebar__title { font-family: var(--font-cond); font-weight: 600; font-size: 17px; line-height: 1.1; }
+.rangebar__sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3); margin-top: 2px; }
+.rangebar__presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.rangebar__presets button { border: 1px solid var(--rule); background: var(--paper-2); color: var(--ink-2); border-radius: 2px; padding: 5px 9px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.rangebar__presets button:hover { border-color: var(--ink-3); color: var(--ink); }
+.rangebar__presets button.is-active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.rangebar__custom { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.rangebar__custom label { display: flex; flex-direction: column; gap: 2px; font-size: 9.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+.rangebar__custom .dateinput { width: 124px; }
+.rangebar__custom .btn { height: 30px; }
+@media (max-width: 900px) {
+  .rangebar__custom { margin-left: 0; }
+}
+@media (max-width: 620px) {
+  .rangebar__presets button { padding: 4px 7px; font-size: 11px; }
+  .rangebar__custom .dateinput { width: 116px; }
+}

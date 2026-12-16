@@ -55,6 +55,18 @@
     theme: 'light',
     // Live-check / local-only storage
     today: { date: null, checkedAt: null, newCves: [], freshCves: [], status: 'idle', message: '' },
+    // Home-time-range: the Atlas opens on the last 6 months by default.
+    rangeKey: '6m',
+    rangeDirty: false,
+  };
+  const DEFAULT_RANGE = '6m';
+  const RANGE_MONTHS = { '1m': 1, '3m': 3, '6m': 6, '12m': 12, '24m': 24 };
+  const DATA_LAST_DATE = () => {
+    let last = state.meta?.range?.last_release || new Date().toISOString().slice(0, 10);
+    for (const b of state.today.liveBugs || []) {
+      if (b && b.first_release_date && b.first_release_date > last) last = b.first_release_date;
+    }
+    return last;
   };
 
   const STORAGE_KEYS = {
@@ -222,6 +234,9 @@
     // Remove injected live rows from the in-memory view.
     state.bugs = state.bugs.filter((b) => !b._live);
     state.byCve = new Map(state.bugs.map((b) => [b.cve, b]));
+    if (['6m', '12m', '24m', 'today'].includes(state.rangeKey) && !state.rangeDirty) {
+      const b = rangeBounds(state.rangeKey); state.f.from = b.from; state.f.to = b.to;
+    }
     buildFilterOptions(); syncFilterControls(); rebuildOrb(); updateChrome(); renderAll(); refreshFreshBar();
     toast('Cleared local additions (static data unchanged)');
   }
@@ -434,6 +449,14 @@
       // Persist all live items + state locally (localStorage, sessionStorage fallback)
       saveTodayState();
       mergeLiveBugs();
+      // Relative presets (default 6m/12m/24m) are anchored to the newest data;
+      // widen them when a live check brings in a newer date.
+      if (['6m', '12m', '24m', 'today'].includes(state.rangeKey) && !state.rangeDirty) {
+        const b = rangeBounds(state.rangeKey);
+        state.f.from = b.from; state.f.to = b.to;
+      } else if (state.rangeKey === 'today') {
+        const b = rangeBounds('today'); state.f.from = b.from; state.f.to = b.to;
+      }
       buildFilterOptions(); syncFilterControls(); rebuildOrb(); updateChrome(); refreshFreshBar(); renderAll();
       const freshText = freshFinal.length ? `${freshFinal.length} new finding${freshFinal.length === 1 ? '' : 's'} since last check` : 'no new findings since last check';
       const todayText = todayPosts.length
@@ -551,6 +574,100 @@
     }
     state.bugs = bugs;
     state.byCve = new Map(bugs.map((b) => [b.cve, b]));
+  }
+
+  // ── Time range helpers (home page defaults to the last 6 months) ─────
+  function isoAddMonths(iso, deltaMonths) {
+    const [y0, m0, d0] = (iso || '').split('-').map(Number);
+    if (!y0) return iso;
+    let y = y0, m = m0 + deltaMonths;
+    while (m <= 0) { m += 12; y -= 1; }
+    while (m > 12) { m -= 12; y += 1; }
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const day = Math.min(d0 || 1, lastDay);
+    return `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  function rangeBounds(key) {
+    const last = DATA_LAST_DATE();
+    if (key === 'all' || !key) return { from: '', to: '' };
+    if (key === 'year') {
+      const y = last.slice(0, 4);
+      return { from: `${y}-01-01`, to: `${y}-12-31` };
+    }
+    if (key === 'lastyear') {
+      const y = Number(last.slice(0, 4)) - 1;
+      return { from: `${y}-01-01`, to: `${y}-12-31` };
+    }
+    if (key === 'today') return { from: last, to: last };
+    const months = RANGE_MONTHS[key];
+    if (months) return { from: isoAddMonths(last, -months), to: last };
+    return { from: '', to: '' };
+  }
+  function detectRangeKey(from, to) {
+    if (!from && !to) return 'all';
+    for (const key of ['6m', '12m', '24m', 'today', 'year', 'lastyear']) {
+      const b = rangeBounds(key);
+      if (b.from === from && b.to === to) return key;
+    }
+    return 'custom';
+  }
+  function rangeLabel(key, from, to) {
+    if (key === '6m') return 'Last 6 months';
+    if (key === '12m') return 'Last 12 months';
+    if (key === '24m') return 'Last 2 years';
+    if (key === 'all') return 'All time (2008+)';
+    if (key === 'year') return 'This year';
+    if (key === 'lastyear') return 'Last year';
+    if (key === 'today') return 'Today';
+    if (key === '1m') return 'Last 30 days';
+    if (key === '3m') return 'Last 90 days';
+    return `Custom${from ? ' ' + from : ''}${to ? ' → ' + to : ''}`;
+  }
+  function applyRange(key, { explicit = true } = {}) {
+    const b = rangeBounds(key);
+    state.rangeKey = key;
+    state.f.from = b.from;
+    state.f.to = b.to;
+    state.f.month = '';
+    state.rangeDirty = explicit;
+    state.page = 1;
+    state.orbNode = null;
+    state.orbApplied = {};
+    syncFilterControls();
+    rebuildOrb();
+    updateUrl();
+    renderAll();
+  }
+  function syncRangeUi() {
+    const key = state.rangeKey || detectRangeKey(state.f.from, state.f.to);
+    const from = state.f.from || '';
+    const to = state.f.to || '';
+    $$('#homePresets button').forEach((b) => b.classList.toggle('is-active', b.dataset.range === key));
+    const hf = $('#homeFrom'), ht = $('#homeTo');
+    if (hf) hf.value = from;
+    if (ht) ht.value = to;
+    const sub = $('#homeRangeSub');
+    if (sub) {
+      const cur = filtered();
+      const label = rangeLabel(key, from, to);
+      sub.textContent = `${label} · ${from || '2008-09-08'} → ${to || DATA_LAST_DATE()} · ${fmtInt(cur.length)} findings in view`;
+    }
+    const hrf = $('#homeReset');
+    if (hrf) hrf.hidden = key === DEFAULT_RANGE && !state.rangeDirty && !from && !to ? false : false;
+  }
+  function initRangeFromUrlOrDefault() {
+    const f = state.f;
+    if (f.from || f.to) {
+      state.rangeKey = detectRangeKey(f.from, f.to);
+      state.rangeDirty = true;
+      return;
+    }
+    // No date in the URL: default home view = last 6 months of the dataset.
+    const b = rangeBounds(DEFAULT_RANGE);
+    f.from = b.from;
+    f.to = b.to;
+    state.rangeKey = DEFAULT_RANGE;
+    state.rangeDirty = false;
   }
 
   // ── Filtering ────────────────────────────────────────────────────────
@@ -1159,9 +1276,11 @@
   function renderTimeline(rows) {
     const el = $('#timeline');
     const months = [];
-    // derive month range from meta/releases: from first release month to latest
-    const first = (state.meta?.range?.first_release || '2008-09-01').slice(0, 7);
-    const last = (state.meta?.range?.last_release || new Date().toISOString().slice(0, 10)).slice(0, 7);
+    // derive month range from the active date filter, else the full dataset
+    const dataFirst = (state.meta?.range?.first_release || '2008-09-01').slice(0, 7);
+    const dataLast = (DATA_LAST_DATE() || new Date().toISOString().slice(0, 10)).slice(0, 7);
+    const first = ((state.f.from || dataFirst).slice(0, 7)) <= dataLast ? (state.f.from || dataFirst).slice(0, 7) : dataLast;
+    const last = ((state.f.to || dataLast).slice(0, 7)) >= first ? (state.f.to || dataLast).slice(0, 7) : dataLast;
     const [fy, fm] = first.split('-').map(Number);
     const [ly, lm] = last.split('-').map(Number);
     let y = fy, m = fm;
@@ -1343,6 +1462,7 @@
       else if (k === 'scope') f.scope = 'browser';
       else {
         f[k] = '';
+        if (k === 'from' || k === 'to') { state.rangeKey = detectRangeKey(f.from, f.to); state.rangeDirty = true; }
         // Removing a field the circle also enforces would otherwise be undone
         // by the hierarchy predicate; drop the circle selection with the chip.
         if (state.orbNode) { state.orbNode = null; clearOrbApplied(); rebuildOrb(); }
@@ -1586,6 +1706,7 @@
     $('#fMonth').value = f.month;
     $('#fFrom').value = f.from || '';
     $('#fTo').value = f.to || '';
+    const rk = state.rangeKey || detectRangeKey(f.from, f.to);
     $$('#datePresets button').forEach((b) => b.classList.toggle('is-active', false));
     $$('#dateYears button').forEach((b) => b.classList.toggle('is-active', f.from === b.dataset.year + '-01-01' && f.to === b.dataset.year + '-12-31'));
     $('#fExploit').checked = f.exploit;
@@ -1620,11 +1741,21 @@
       state.f.from = from || '';
       state.f.to = to || '';
       state.f.month = '';
+      state.rangeKey = detectRangeKey(state.f.from, state.f.to);
+      state.rangeDirty = true;
       state.page = 1; state.orbNode = null; state.orbApplied = {};
       syncFilterControls(); rebuildOrb(); updateUrl(); renderAll();
     };
-    $('#fFrom').addEventListener('change', (e) => { state.f.from = e.target.value; state.f.month = ''; state.page = 1; state.orbNode = null; state.orbApplied = {}; rebuildOrb(); updateUrl(); renderAll(); });
-    $('#fTo').addEventListener('change', (e) => { state.f.to = e.target.value; state.f.month = ''; state.page = 1; state.orbNode = null; state.orbApplied = {}; rebuildOrb(); updateUrl(); renderAll(); });
+    const onManualDate = (which) => (e) => {
+      state.f[which] = e.target.value;
+      state.f.month = '';
+      state.rangeKey = detectRangeKey(state.f.from, state.f.to);
+      state.rangeDirty = true;
+      state.page = 1; state.orbNode = null; state.orbApplied = {};
+      syncFilterControls(); rebuildOrb(); updateUrl(); renderAll();
+    };
+    $('#fFrom').addEventListener('change', onManualDate('from'));
+    $('#fTo').addEventListener('change', onManualDate('to'));
     const todayStr = () => new Date().toISOString().slice(0, 10);
     const shiftDays = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); };
     const buildYears = () => {
@@ -1632,8 +1763,9 @@
       $('#dateYears').innerHTML = years.map((y) => `<button type="button" data-year="${y}">${y}</button>`).join('');
       $$('#dateYears button').forEach((btn) => btn.addEventListener('click', () => {
         const y = btn.dataset.year;
-        if (state.f.from === `${y}-01-01` && state.f.to === `${y}-12-31`) applyDate('', '');
-        else applyDate(`${y}-01-01`, `${y}-12-31`);
+        state.rangeDirty = true;
+        if (state.f.from === `${y}-01-01` && state.f.to === `${y}-12-31`) { state.rangeKey = 'all'; applyDate('', ''); }
+        else { state.rangeKey = 'custom'; applyDate(`${y}-01-01`, `${y}-12-31`); }
       }));
     };
     buildYears();
@@ -1641,15 +1773,17 @@
       const btn = e.target.closest('button[data-preset]');
       if (!btn) return;
       const p = btn.dataset.preset;
-      const last = state.meta?.range?.last_release || todayStr();
       $$('#datePresets button').forEach((b) => b.classList.toggle('is-active', b === btn));
-      if (p === 'all') applyDate('', '');
-      else if (p === 'today') applyDate(todayStr(), todayStr());
-      else if (p === '7d') applyDate(shiftDays(6), todayStr());
-      else if (p === '30d') applyDate(shiftDays(29), todayStr());
-      else if (p === '90d') applyDate(shiftDays(89), todayStr());
-      else if (p === 'year') applyDate(`${todayStr().slice(0, 4)}-01-01`, `${todayStr().slice(0, 4)}-12-31`);
-      else if (p === 'lastyear') { const y = Number(todayStr().slice(0, 4)) - 1; applyDate(`${y}-01-01`, `${y}-12-31`); }
+      const last = DATA_LAST_DATE();
+      if (p === 'all') { state.rangeKey = 'all'; state.rangeDirty = true; applyDate('', ''); }
+      else if (p === '6m') { const b = rangeBounds('6m'); state.rangeKey = '6m'; state.rangeDirty = true; applyDate(b.from, b.to); }
+      else if (p === '12m') { const b = rangeBounds('12m'); state.rangeKey = '12m'; state.rangeDirty = true; applyDate(b.from, b.to); }
+      else if (p === 'today') applyDate(last, last);
+      else if (p === '7d') { const b = shiftDays(6); applyDate(b, todayStr()); }
+      else if (p === '30d') { const b = shiftDays(29); applyDate(b, todayStr()); }
+      else if (p === '90d') { const b = shiftDays(89); applyDate(b, todayStr()); }
+      else if (p === 'year') { const y = last.slice(0, 4); applyDate(`${y}-01-01`, `${y}-12-31`); }
+      else if (p === 'lastyear') { const y = Number(last.slice(0, 4)) - 1; applyDate(`${y}-01-01`, `${y}-12-31`); }
     });
     $('#fExploit').addEventListener('change', (e) => { state.f.exploit = e.target.checked; state.page = 1; rebuildOrb(); updateUrl(); renderAll(); });
     $('#fWithReward').addEventListener('change', (e) => { state.f.paidOnly = e.target.checked; state.page = 1; rebuildOrb(); updateUrl(); renderAll(); });
@@ -1666,9 +1800,12 @@
 
     $('#emptyReset').addEventListener('click', () => $('#resetFilters').click());
     $('#resetFilters').addEventListener('click', () => {
-      state.f = { q: '', scope: 'browser', severity: '', bug_type: '', bug_family: '', finder: '', finder_org: '', component: '', reward: '', month: '', from: '', to: '', exploit: false, paidOnly: false };
+      const rb = rangeBounds(DEFAULT_RANGE);
+      state.f = { q: '', scope: 'browser', severity: '', bug_type: '', bug_family: '', finder: '', finder_org: '', component: '', reward: '', month: '', from: rb.from, to: rb.to, exploit: false, paidOnly: false };
       state.orbNode = null;
       state.orbApplied = {};
+      state.rangeKey = DEFAULT_RANGE;
+      state.rangeDirty = false;
       state.page = 1;
       syncFilterControls(); rebuildOrb(); updateUrl(); renderAll();
     });
@@ -1879,7 +2016,10 @@
     const f = state.f;
     if (f.q) p.set('q', f.q);
     if (f.scope && f.scope !== 'browser') p.set('scope', f.scope);
-    for (const k of ['severity', 'bug_type', 'bug_family', 'finder', 'finder_org', 'component', 'reward', 'month', 'from', 'to']) if (f[k]) p.set(k, f[k]);
+    for (const k of ['severity', 'bug_type', 'bug_family', 'finder', 'finder_org', 'component', 'reward', 'month']) if (f[k]) p.set(k, f[k]);
+    if (f.from) p.set('from', f.from);
+    if (f.to) p.set('to', f.to);
+    if (state.rangeKey && (state.rangeDirty || state.rangeKey === 'all')) p.set('range', state.rangeKey);
     if (state.today.freshCves.length) p.set('fresh', '1');
     if (f.exploit) p.set('exploit', '1');
     if (f.paidOnly) p.set('paid', '1');
@@ -1902,6 +2042,9 @@
     if (p.has('scope')) f.scope = p.get('scope');
     for (const k of ['severity', 'bug_type', 'bug_family', 'finder', 'finder_org', 'component', 'reward', 'month', 'from', 'to']) if (p.has(k)) f[k] = p.get(k);
     state._wantFresh = p.get('fresh') === '1';
+    state._rangeFromUrl = p.get('range') || null;
+    // "range=all" is explicit even with empty from/to; plain empty URL means default 6m.
+    if (p.get('range') === 'all') { f.from = ''; f.to = ''; }
     f.exploit = p.get('exploit') === '1';
     f.paidOnly = p.get('paid') === '1';
     if (p.has('group')) state.groupBy = p.get('group');
@@ -1987,6 +2130,7 @@
     renderChips();
     renderGroupSummary(rows);
     renderLedger();
+    syncRangeUi();
   }
 
   function updateChrome() {
@@ -2031,6 +2175,28 @@
     $('#themeToggle').addEventListener('click', () => setTheme(isDark() ? 'light' : 'dark'));
   }
 
+  function bindHomeRange() {
+    const presets = $('#homePresets');
+    if (!presets) return;
+    presets.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-range]');
+      if (!btn) return;
+      const k = btn.dataset.range;
+      state.rangeDirty = k !== DEFAULT_RANGE || true;
+      applyRange(k);
+    });
+    $('#homeApply').addEventListener('click', () => {
+      const from = $('#homeFrom').value || '';
+      const to = $('#homeTo').value || '';
+      state.f.from = from; state.f.to = to; state.f.month = '';
+      state.rangeKey = detectRangeKey(from, to);
+      state.rangeDirty = true;
+      state.page = 1; state.orbNode = null; state.orbApplied = {};
+      syncFilterControls(); rebuildOrb(); updateUrl(); renderAll();
+    });
+    $('#homeReset').addEventListener('click', () => { applyRange(DEFAULT_RANGE); });
+  }
+
   function bindGlobal() {
     $$('.tab').forEach((tab) => tab.addEventListener('click', () => switchView(tab.dataset.view)));
     $('#lensSeg').addEventListener('click', (e) => {
@@ -2062,6 +2228,7 @@
       if (!state.today.freshCves.length) return;
       state.today.freshSet = new Set(state.today.freshCves);
       state.f.from = ''; state.f.to = ''; state.f.month = '';
+      state.rangeKey = 'all'; state.rangeDirty = true;
       state.page = 1; state.orbNode = null; state.orbApplied = {};
       syncFilterControls(); rebuildOrb(); switchView('explore'); renderAll();
     });
@@ -2132,6 +2299,18 @@
     }
     loadTodayState();
     readUrl();
+    if (state._rangeFromUrl) {
+      const k = state._rangeFromUrl;
+      if (k === 'all') { state.f.from = ''; state.f.to = ''; }
+      else if (RANGE_MONTHS[k] || ['year', 'lastyear', 'today', '6m', '12m', '24m'].includes(k)) {
+        const b = rangeBounds(k);
+        state.f.from = b.from; state.f.to = b.to;
+      }
+      state.rangeKey = k;
+      state.rangeDirty = true;
+    } else {
+      initRangeFromUrlOrDefault();
+    }
     mergeLiveBugs();
     buildFilterOptions();
     syncFilterControls();
@@ -2139,6 +2318,7 @@
     $('#orbOpen').hidden = true;
     updateChrome();
     bindFilters();
+    bindHomeRange();
     bindGlobal();
     bindUrlEvents();
 

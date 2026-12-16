@@ -34,8 +34,11 @@ structure — one canonical record per CVE, with every release listing kept as a
   first and last release, release versions, issue/NVD links, exploit-in-the-wild flag.
 - **Atlas** view: clickable radial hierarchy (group → type → component, or any lens),
   cross-filtering the Ledger as you drill. Keyboard: `←` / `→` step the hierarchy.
-- **Date-range filter**: from/to date inputs, `All / Today / 7d / 30d / 90d / This year / Last year`
-  presets and one-click year buttons for all 19 years.
+- **Time range on the home page**: the Atlas and Ledger open on the **last 6 months** by
+  default, with a home range bar for **Last 6 months / Last 12 months / Last 2 years /
+  All time (2008+)** plus custom `From → To` dates and a Reset-to-default button.
+- **Date-range filter in the Ledger**: from/to date inputs, `6m / 12m / All / Today /
+  7d / 30d / 90d / This year / Last year` presets and one-click year buttons for all 19 years.
 - **Check for new**: a header button that queries the live Chrome Releases feed from
   the browser (JSONP, no CORS proxy), adds any not-yet-committed CVEs as `LIVE` rows
   and remembers the result in `localStorage` (falling back to `sessionStorage`).

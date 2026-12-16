@@ -78,6 +78,24 @@
 
   <!-- ══════════════════════════════ ATLAS ══════════════════════════════ -->
   <section class="view" id="view-overview" data-view="overview" role="tabpanel" aria-labelledby="tab-overview">
+    <div class="rangebar card" id="homeRange">
+      <div class="rangebar__main">
+        <div class="rangebar__title">Time range</div>
+        <div class="rangebar__sub" id="homeRangeSub">—</div>
+      </div>
+      <div class="rangebar__presets" id="homePresets" role="group" aria-label="Time range presets">
+        <button type="button" data-range="6m">Last 6 months</button>
+        <button type="button" data-range="12m">Last 12 months</button>
+        <button type="button" data-range="24m">Last 2 years</button>
+        <button type="button" data-range="all">All time (2008+)</button>
+      </div>
+      <div class="rangebar__custom">
+        <label><span>From</span><input type="date" id="homeFrom" class="dateinput" aria-label="From date"></label>
+        <label><span>To</span><input type="date" id="homeTo" class="dateinput" aria-label="To date"></label>
+        <button type="button" class="btn btn--sm" id="homeApply">Apply</button>
+        <button type="button" class="btn btn--ghost btn--sm" id="homeReset" title="Reset to default (last 6 months)">Reset</button>
+      </div>
+    </div>
     <div class="atlas-grid">
       <article class="card card--orb">
         <header class="card__head">
@@ -177,6 +195,8 @@
             </div>
             <div class="presets presets--years" id="dateYears" role="group" aria-label="Year presets"></div>
             <div class="presets" id="datePresets" role="group" aria-label="Date presets">
+              <button type="button" data-preset="6m">6m</button>
+              <button type="button" data-preset="12m">12m</button>
               <button type="button" data-preset="all">All</button>
               <button type="button" data-preset="today">Today</button>
               <button type="button" data-preset="7d">7d</button>
@@ -337,7 +357,7 @@
           <li><strong>Impact:</strong> exploit-in-the-wild notices and release versions.</li>
         </ul>
         <h3>Date range &amp; “Check for new”</h3>
-        <p>The Ledger has a <strong>Released between</strong> date filter (from/to inputs plus All, Today, 7d, 30d, 90d, This year, Last year and per-year presets); every date filter is reflected in the URL hash. The <strong>Check for new</strong> button in the header queries the public Chrome Releases feed directly from your browser via JSONP (allowed by the CSP for that origin only). Newly found CVEs are merged into your view with a <code>LIVE</code> tag, and the check timestamp, today’s post summary and findings new since your previous check are stored in this browser’s <code>localStorage</code> (falling back to <code>sessionStorage</code>). Nothing is written to the repository and other visitors never see local additions; use <em>Clear local additions</em> in the This browser card to reset.</p>
+        <p>The home view opens on the <strong>last 6 months</strong> of findings with a time-range bar offering <strong>Last 6 months</strong> (default), <strong>Last 12 months</strong>, <strong>Last 2 years</strong>, <strong>All time (2008+)</strong>, custom from/to dates, and a Reset back to the 6-month default. The Ledger sidebar has the same <strong>Released between</strong> from/to inputs plus 6m, 12m, All, Today, 7d, 30d, 90d, This year, Last year and per-year presets; every date filter is reflected in the URL hash. The <strong>Check for new</strong> button in the header queries the public Chrome Releases feed directly from your browser via JSONP (allowed by the CSP for that origin only). Newly found CVEs are merged into your view with a <code>LIVE</code> tag, and the check timestamp, today’s post summary and findings new since your previous check are stored in this browser’s <code>localStorage</code> (falling back to <code>sessionStorage</code>). Nothing is written to the repository and other visitors never see local additions; use <em>Clear local additions</em> in the This browser card to reset.</p>
         <h3>Honest limitations</h3>
         <ul>
           <li>Some Extended Stable bulletins print only <code>[bug id] Severity CVE</code> with no title, reporter or bounty. Those records are kept, with blanks visible. Descriptions are missing for a small slice of findings for exactly this reason.</li>
