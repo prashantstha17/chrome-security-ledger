@@ -142,14 +142,21 @@ jobs:
           exit-code: "0"
           limit-severities-for-sarif: true
 
-      - name: Upload Trivy SARIF to code scanning
+      - name: Upload image SARIF to code scanning
         # Fork PRs receive a read-only token and cannot upload SARIF; the scan
         # itself still runs and the HIGH/CRITICAL gate below still applies.
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: github/codeql-action/upload-sarif@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
         with:
-          sarif_file: .
-          category: trivy
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - name: Upload config SARIF to code scanning
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
 
       - name: Enforce image vulnerability gate
         uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
@@ -200,10 +207,28 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Run gitleaks
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Organizations using gitleaks-action need a GITLEAKS_LICENSE secret;
-          # personal repositories run without it. See docs/SECURITY.md.
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          VER=8.24.3
+          SHA=9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${VER}/gitleaks_${VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tgz
+          echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Scan working tree for secrets
+        # `gitleaks dir` scans tracked files without diffing against a parent
+        # commit, which also makes it safe on an initial or squashed push.
+        run: |
+          set -euo pipefail
+          gitleaks dir . --config .gitleaks.toml --redact -v \
+            --exit-code 1 --report-format sarif --report-path gitleaks.sarif
+
+      - name: Upload gitleaks SARIF to code scanning
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks

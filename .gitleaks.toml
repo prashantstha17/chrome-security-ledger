@@ -1,0 +1,14 @@
+# Gitleaks configuration for the Chrome Security Ledger.
+# The dataset under site/data/ is derived from public Chrome Releases posts and
+# intentionally contains public bug ids, CVEs, reporter handles and feed text.
+# It is not a secret surface, so it is excluded from secret scanning to keep
+# scans fast and focused on code, workflows and configuration.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public Chrome Releases dataset and generated preview assets"
+paths = [
+  '''site/data/.*''',
+  '''docs/preview\.png''',
+]
