@@ -68,7 +68,8 @@ Runtime hardening:
 - designed for `--read-only` with only a `noexec,nosuid` `/tmp` tmpfs
 - `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `pids_limit`,
   memory and CPU limits in Compose
-- strict CSP (`default-src 'self'`, no inline script/style), `nosniff`,
+- strict CSP (`default-src 'self'`, no inline script/style; the only extra allowed
+  origin is `chromereleases.googleblog.com` for the opt-in “Check for new” JSONP), `nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP/COEP,
   HSTS and `server_tokens off`
 - `python:3.12.16-slim-bookworm` + dependencies from `requirements.lock` with
