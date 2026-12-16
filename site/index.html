@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chrome Security Ledger — 2026 vulnerability atlas</title>
+<meta name="description" content="A searchable ledger of Chrome security fixes published on the Chrome Releases blog in 2026, grouped by bug type, finder, component, severity and reward.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2317191c'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23f4f2ec' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23c2410c'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/fonts/fonts.css">
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="masthead">
+  <div class="masthead__id">
+    <a class="brand" href="#view=overview" aria-label="Chrome Security Ledger — overview">
+      <span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 36 36" width="34" height="34"><circle cx="18" cy="18" r="15.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M18 2.5A15.5 15.5 0 0 1 31.4 26H18Z" fill="currentColor" opacity=".92"/><circle cx="18" cy="18" r="5.2" fill="var(--paper)" stroke="currentColor" stroke-width="1.4"/></svg></span>
+      <span class="brand__text">
+        <span class="brand__kicker">Chrome Releases · security fixes</span>
+        <span class="brand__title">Security Ledger</span>
+      </span>
+    </a>
+    <div class="masthead__meta" id="mastheadMeta" aria-live="polite">
+      <span class="masthead__range" id="rangeText">loading…</span>
+      <span class="dot" aria-hidden="true"></span>
+      <span id="builtText">—</span>
+    </div>
+  </div>
+
+  <nav class="tabs" aria-label="Primary views" role="tablist">
+    <button class="tab" role="tab" data-view="overview" aria-selected="true" id="tab-overview">Atlas <span class="tab__kbd">1</span></button>
+    <button class="tab" role="tab" data-view="explore" aria-selected="false" id="tab-explore">Ledger <span class="tab__kbd">2</span></button>
+    <button class="tab" role="tab" data-view="releases" aria-selected="false" id="tab-releases">Releases <span class="tab__kbd">3</span></button>
+    <button class="tab" role="tab" data-view="about" aria-selected="false" id="tab-about">Data <span class="tab__kbd">4</span></button>
+  </nav>
+
+  <div class="masthead__tools">
+    <div class="quicksearch">
+      <svg class="quicksearch__icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 13l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <input id="globalSearch" type="search" placeholder="Search CVE, finder, component…" autocomplete="off" spellcheck="false" aria-label="Search the ledger">
+      <kbd>/</kbd>
+    </div>
+    <button class="iconbtn" id="themeToggle" type="button" title="Toggle light / dark theme" aria-label="Toggle light or dark theme">
+      <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><circle cx="10" cy="10" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 1.5v2.2M10 16.3v2.2M1.5 10h2.2M16.3 10h2.2M4 4l1.6 1.6M14.4 14.4L16 16M16 4l-1.6 1.6M5.6 14.4L4 16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="ticker" id="ticker" role="status" aria-live="polite">
+  <span class="ticker__label">RANGE</span><span id="tickerRange">—</span>
+  <span class="ticker__sep"></span>
+  <span class="ticker__label">RECORDS</span><span id="tickerBugs">—</span>
+  <span class="ticker__sep"></span>
+  <span class="ticker__label">PAID BOUNTIES</span><span id="tickerPaid">—</span>
+  <span class="ticker__sep"></span>
+  <span class="ticker__label">EXPLOITED IN THE WILD</span><span id="tickerExploit">—</span>
+  <span class="ticker__sep"></span>
+  <span class="ticker__label">LAST RELEASE</span><span id="tickerLast">—</span>
+</div>
+
+<main id="main">
+
+  <!-- ══════════════════════════════ ATLAS ══════════════════════════════ -->
+  <section class="view" id="view-overview" data-view="overview" role="tabpanel" aria-labelledby="tab-overview">
+    <div class="atlas-grid">
+      <article class="card card--orb">
+        <header class="card__head">
+          <div>
+            <h2 class="card__title">Group lens</h2>
+            <p class="card__sub">Click a ring to drill into a group. The Ledger follows your selection.</p>
+          </div>
+          <div class="seg" id="lensSeg" role="group" aria-label="Circle grouping">
+            <button type="button" data-lens="type" class="is-active">Bug type</button>
+            <button type="button" data-lens="finder">Finder</button>
+            <button type="button" data-lens="severity">Severity</button>
+            <button type="button" data-lens="month">Timeline</button>
+            <button type="button" data-lens="reward">Reward</button>
+          </div>
+        </header>
+
+        <div class="orb-wrap">
+          <div class="orb-stage">
+            <svg id="sunburst" class="sunburst" role="img" aria-label="Radial hierarchy of security findings"></svg>
+            <div class="orb-center" id="orbCenter" hidden>
+              <button class="orb-center__back" id="orbBack" type="button" title="Go up one level">←</button>
+              <div class="orb-center__label" id="orbCenterLabel"></div>
+              <div class="orb-center__count" id="orbCenterCount"></div>
+            </div>
+          </div>
+          <aside class="orb-side">
+            <div class="orb-crumbs" id="orbCrumbs" aria-live="polite"></div>
+            <div class="orb-tip" id="orbTip">
+              <div class="orb-tip__name">Hover a segment</div>
+              <div class="orb-tip__meta">The ring is a hierarchy: inner ring is the coarse group, outer rings break it down.</div>
+            </div>
+            <div class="orb-legend" id="orbLegend"></div>
+            <p class="orb-kbd">Click a ring to drill in. <kbd>←</kbd> <kbd>→</kbd> step the hierarchy when the Atlas is focused, <kbd>Esc</kbd> closes details, <kbd>/</kbd> searches.</p>
+            <div class="orb-actions">
+              <button class="btn btn--ghost" id="orbClear" type="button" hidden>Clear</button>
+              <button class="btn" id="orbOpen" type="button" hidden>Open in Ledger →</button>
+            </div>
+          </aside>
+        </div>
+        <footer class="card__foot" id="orbFoot">—</footer>
+      </article>
+
+      <div class="atlas-side">
+        <article class="card card--stats">
+          <h2 class="card__title">At a glance</h2>
+          <div class="statgrid" id="statGrid"></div>
+        </article>
+
+        <article class="card card--timeline">
+          <header class="card__head">
+            <div>
+              <h2 class="card__title">Findings by release month</h2>
+              <p class="card__sub">Unique CVEs first listed in each month. Click a bar to filter that month.</p>
+            </div>
+          </header>
+          <div id="timeline" class="timeline"></div>
+        </article>
+
+        <article class="card card--leaders">
+          <header class="card__head">
+            <div>
+              <h2 class="card__title">Most reported bug types</h2>
+              <p class="card__sub">Share of browser findings in the current view.</p>
+            </div>
+            <button class="btn btn--text" id="leadersToggle" type="button" data-mode="type">Switch to finders →</button>
+          </header>
+          <ol class="bars" id="leaderBars"></ol>
+        </article>
+      </div>
+    </div>
+
+    <article class="card card--exploited" id="exploitedCard">
+      <header class="card__head">
+        <div>
+          <h2 class="card__title">Exploit-in-the-wild notices</h2>
+          <p class="card__sub">Every CVE where a Chrome Releases post said Google is aware an exploit exists in the wild.</p>
+        </div>
+      </header>
+      <div class="exploit-list" id="exploitList"></div>
+    </article>
+  </section>
+
+  <!-- ══════════════════════════════ LEDGER ══════════════════════════════ -->
+  <section class="view" id="view-explore" data-view="explore" role="tabpanel" aria-labelledby="tab-explore" hidden>
+    <div class="ledger-layout">
+      <aside class="filters" id="filters" aria-label="Filters">
+        <div class="filters__head">
+          <h2 class="filters__title">Filters</h2>
+          <button class="btn btn--text" id="resetFilters" type="button">Reset all</button>
+        </div>
+        <div class="filters__group">
+          <label class="field">
+            <span class="field__label">Scope</span>
+            <select id="fScope" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">Severity</span>
+            <select id="fSeverity" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">Bug type</span>
+            <select id="fType" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">Bug family</span>
+            <select id="fFamily" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">Finder</span>
+            <select id="fFinder" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">Organisation</span>
+            <select id="fOrg" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">Component</span>
+            <select id="fComponent" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">Reward</span>
+            <select id="fReward" class="select"></select>
+          </label>
+          <label class="field">
+            <span class="field__label">First release month</span>
+            <select id="fMonth" class="select"></select>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="fExploit">
+            <span>Exploit in the wild only</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="fWithReward">
+            <span>Paid bounty only</span>
+          </label>
+        </div>
+        <div class="filters__note">
+          <p><strong>Tip:</strong> combine the circle with the selects. Filters are reflected in the URL, so you can share a view.</p>
+        </div>
+      </aside>
+
+      <div class="ledger-main">
+        <div class="toolbar">
+          <div class="toolbar__left">
+            <h2 class="ledger-title">Findings</h2>
+            <span class="ledger-count" id="resultCount">—</span>
+          </div>
+          <div class="toolbar__right">
+            <label class="inline-field">
+              <span>Group by</span>
+              <select id="groupBy" class="select select--sm">
+                <option value="">Nothing</option>
+                <option value="bug_type">Bug type</option>
+                <option value="bug_family">Bug family</option>
+                <option value="finder">Finder</option>
+                <option value="finder_org">Organisation</option>
+                <option value="component">Component</option>
+                <option value="severity">Severity</option>
+                <option value="month">Month</option>
+                <option value="reward_state">Reward state</option>
+              </select>
+            </label>
+            <button class="btn btn--ghost" id="exportCsv" type="button" title="Download the current filtered rows as CSV">Export CSV</button>
+          </div>
+        </div>
+
+        <div class="chips" id="activeChips" aria-live="polite"></div>
+
+        <div class="group-summary" id="groupSummary" hidden></div>
+
+        <div class="tablewrap" id="tableWrap">
+          <table class="ledger" id="ledgerTable">
+            <thead>
+              <tr>
+                <th class="col-cve"><button data-sort="cve">CVE <span class="sortmark"></span></button></th>
+                <th class="col-sev"><button data-sort="severity">Severity <span class="sortmark"></span></button></th>
+                <th class="col-type"><button data-sort="bug_type">Bug type <span class="sortmark"></span></button></th>
+                <th class="col-comp"><button data-sort="component">Component <span class="sortmark"></span></button></th>
+                <th class="col-finder"><button data-sort="finder">Finder <span class="sortmark"></span></button></th>
+                <th class="col-date"><button data-sort="reported_date">Reported <span class="sortmark"></span></button></th>
+                <th class="col-reward"><button data-sort="reward_usd">Reward <span class="sortmark"></span></button></th>
+                <th class="col-rel"><button data-sort="first_release_date">First release <span class="sortmark"></span></button></th>
+                <th class="col-apps"><button data-sort="appearances_count">Listings <span class="sortmark"></span></button></th>
+              </tr>
+            </thead>
+            <tbody id="ledgerBody"></tbody>
+          </table>
+          <div class="empty" id="emptyState" hidden>
+            <p class="empty__title">No findings match these filters.</p>
+            <p>Try removing a chip, clearing the circle selection, or broadening the scope.</p>
+            <button class="btn" type="button" onclick="document.getElementById('resetFilters').click()">Reset filters</button>
+          </div>
+        </div>
+
+        <div class="pager" id="pager">
+          <button class="btn btn--ghost" id="prevPage" type="button">← Prev</button>
+          <span class="pager__info" id="pageInfo">—</span>
+          <button class="btn btn--ghost" id="nextPage" type="button">Next →</button>
+          <label class="inline-field pager__size">
+            <span>Rows</span>
+            <select id="pageSize" class="select select--sm">
+              <option>50</option><option selected>100</option><option>250</option><option>500</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════ RELEASES ══════════════════════════════ -->
+  <section class="view" id="view-releases" data-view="releases" role="tabpanel" aria-labelledby="tab-releases" hidden>
+    <div class="page-head">
+      <h2 class="page-title">Release bulletins</h2>
+      <p class="page-sub">Every Chrome Releases post in the range. Security bulletins are listed first; open one to see and filter the CVEs it contained.</p>
+    </div>
+    <div class="toolbar">
+      <div class="toolbar__left">
+        <label class="check check--pill"><input type="checkbox" id="onlySecurity" checked><span>Security bulletins only</span></label>
+        <label class="inline-field"><span>Channel</span><select id="rChannel" class="select select--sm"><option value="">All</option></select></label>
+        <label class="inline-field"><span>Platform</span><select id="rPlatform" class="select select--sm"><option value="">All</option></select></label>
+      </div>
+      <div class="toolbar__right"><span class="ledger-count" id="releaseCount">—</span></div>
+    </div>
+    <div class="releases" id="releaseList"></div>
+  </section>
+
+  <!-- ══════════════════════════════ ABOUT ══════════════════════════════ -->
+  <section class="view" id="view-about" data-view="about" role="tabpanel" aria-labelledby="tab-about" hidden>
+    <div class="about-grid">
+      <article class="card prose">
+        <h2 class="page-title">How this ledger is built</h2>
+        <p>Every record comes from the public <a href="https://chromereleases.googleblog.com/" target="_blank" rel="noopener">Chrome Releases</a> blog, starting with the first 2026 post and running through the latest update. The build script reads the blog's Atom feed, parses each security-fix listing, and keeps one canonical record per CVE. If the same CVE is listed again in an Extended Stable, LTS or ChromeOS bulletin, that later listing is kept as an <em>appearance</em> rather than a duplicate bug.</p>
+        <h3>What is in a record</h3>
+        <ul>
+          <li><strong>Identity:</strong> CVE, Chromium issue id (when printed), issue/NVD links.</li>
+          <li><strong>Classification:</strong> normalized bug type, coarse family, affected component, severity, scope.</li>
+          <li><strong>People:</strong> finder name and organisation parsed from the “Reported by …” text, plus the untouched raw reporter string.</li>
+          <li><strong>Money:</strong> paid bounty in USD, or TBD / N/A exactly as printed.</li>
+          <li><strong>Time:</strong> date reported, first release, all release listings, release month.</li>
+          <li><strong>Impact:</strong> exploit-in-the-wild notices and release versions.</li>
+        </ul>
+        <h3>Honest limitations</h3>
+        <ul>
+          <li>Some Extended Stable bulletins print only <code>[bug id] Severity CVE</code> with no title, reporter or bounty. Those records are kept, with blanks visible. Descriptions are missing for a small slice of findings for exactly this reason.</li>
+          <li>Attribution is heuristic. Handles, team names, co-finders and affiliations are messy in the source; the raw reporter text is always preserved so you can check it.</li>
+          <li>ChromeOS bulletins contain third-party OS and kernel CVEs. They are in the data with <code>scope: "third_party"</code> and are excluded from the default browser view. CVE numbers printed only in an “And also:” list are tagged <code>reference</code>.</li>
+          <li>Reward is the maximum amount disclosed for a CVE across its appearances. TBD does not mean unpaid; it means not disclosed yet at the time of that post.</li>
+          <li>Parsing rules are versioned in the repo. If Google changes its bulletin format, rebuild and diff <code>site/data</code>.</li>
+        </ul>
+        <h3>Data files</h3>
+        <p>The site is static and can be hosted on GitHub Pages or any file server. The same data is available in four shapes:</p>
+        <div class="filelist">
+          <a href="data/bugs.json" target="_blank" rel="noopener"><code>data/bugs.json</code><span>Full canonical records incl. appearances (~7.7 MB)</span></a>
+          <a href="data/bugs-lite.json" target="_blank" rel="noopener"><code>data/bugs-lite.json</code><span>Compact columnar rows used by this UI (~2.7 MB)</span></a>
+          <a href="data/releases.json" target="_blank" rel="noopener"><code>data/releases.json</code><span>All blog posts, versions, channels, CVE lists</span></a>
+          <a href="data/chrome-releases-2026.sqlite" download><code>data/chrome-releases-2026.sqlite</code><span>SQLite mirror with indexed bugs, releases, appearances</span></a>
+          <a href="data/schema.json" target="_blank" rel="noopener"><code>data/schema.json</code><span>Field documentation</span></a>
+          <a href="data/schema.sql" target="_blank" rel="noopener"><code>data/schema.sql</code><span>SQLite DDL</span></a>
+        </div>
+        <h3>Rebuild</h3>
+        <pre><code>python -m pip install beautifulsoup4
+python scripts/build_db.py</code></pre>
+        <p>Example SQL against the SQLite mirror:</p>
+        <pre><code>-- Top finders by paid bounty total
+SELECT finder, COUNT(*) AS bugs, SUM(reward_usd) AS usd
+FROM bugs
+WHERE scope = 'browser' AND reward_usd IS NOT NULL
+GROUP BY finder
+ORDER BY usd DESC
+LIMIT 15;</code></pre>
+      </article>
+
+      <aside class="about-side">
+        <article class="card" id="coverageCard">
+          <h2 class="card__title">Coverage</h2>
+          <div id="coverageList" class="coverage"></div>
+        </article>
+        <article class="card">
+          <h2 class="card__title">Build</h2>
+          <dl class="kv" id="buildKv"></dl>
+        </article>
+        <article class="card prose prose--small">
+          <h2 class="card__title">Source &amp; licence</h2>
+          <p>Source posts © Google, used here as factual data. Site code and normalized data are released under the MIT licence. Fonts are IBM Plex under the SIL Open Font License; the radial layout helper is d3-hierarchy (ISC). No tracking, no external requests at runtime.</p>
+          <p><a href="https://github.com/" id="repoLink" target="_blank" rel="noopener">Repository on GitHub</a></p>
+        </article>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div>
+    <strong>Chrome Security Ledger</strong> · Built from public Chrome Releases posts. Not affiliated with Google.
+  </div>
+  <div class="footer__links">
+    <a href="https://chromereleases.googleblog.com/" target="_blank" rel="noopener">Chrome Releases ↗</a>
+    <a href="https://www.chromium.org/Home/chromium-security" target="_blank" rel="noopener">Chrome Security ↗</a>
+    <a href="data/schema.json" target="_blank" rel="noopener">Schema</a>
+  </div>
+</footer>
+
+<!-- Inspector drawer -->
+<div class="scrim" id="scrim" hidden></div>
+<aside class="inspector" id="inspector" aria-hidden="true" aria-label="Finding details">
+  <header class="inspector__head">
+    <div>
+      <div class="inspector__eyebrow" id="insEyebrow">Finding</div>
+      <h2 class="inspector__title" id="insTitle">—</h2>
+    </div>
+    <div class="inspector__actions">
+      <button class="iconbtn" id="insCopy" type="button" title="Copy link to this CVE" aria-label="Copy link">
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M8 12l5-5M6.5 9.5l-2 2a3 3 0 004.2 4.2l2-2M13.5 10.5l2-2a3 3 0 00-4.2-4.2l-2 2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+      <button class="iconbtn" id="insClose" type="button" title="Close (Esc)" aria-label="Close details">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="inspector__body" id="insBody"></div>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="loading" id="loading" role="status">
+  <div class="loading__inner">
+    <div class="loading__ring" aria-hidden="true"></div>
+    <div class="loading__text" id="loadingText">Loading ledger…</div>
+  </div>
+</div>
+<noscript><div class="noscript">This ledger needs JavaScript to load and filter its data files. The raw data is available in <a href="data/bugs.json">data/bugs.json</a>.</div></noscript>
+
+<script src="assets/vendor/d3-hierarchy.min.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
