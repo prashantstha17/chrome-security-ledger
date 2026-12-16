@@ -63,6 +63,15 @@ LABEL org.opencontainers.image.title="Chrome Security Ledger" \
       org.opencontainers.image.source="https://github.com/prashantstha17/chrome-security-ledger" \
       org.opencontainers.image.base.name="docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine3.24"
 
+# Patch OS packages from the Alpine repositories at build time, then drop back
+# to the unprivileged nginx user. This removes fixed base-image CVEs that Trivy
+# would otherwise flag (the gate in CI scans with ignore-unfixed=false-equivalent
+# semantics for fixed HIGH/CRITICAL packages).
+USER root
+RUN apk --no-cache upgrade \
+ && rm -rf /var/cache/apk/* /tmp/*
+# Note: apk needs /tmp; the runtime read-only tmpfs is only applied at `docker run`.
+
 # The image already runs as nginx (UID 101). Keep it that way.
 USER 101:101
 
