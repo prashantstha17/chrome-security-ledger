@@ -210,6 +210,9 @@ def post_text(content: str) -> str:
     return "\n".join(x for x in lines if x)
 
 
+FEED_UPDATED: dict[str, str | None] = {"at": None}
+
+
 def fetch_posts(cache_dir: Path | None, max_pages: int = 60) -> list[dict]:
     posts: list[dict] = []
     seen: set[str] = set()
@@ -238,6 +241,11 @@ def fetch_posts(cache_dir: Path | None, max_pages: int = 60) -> list[dict]:
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
                 cache_file.write_bytes(raw)
         data = json.loads(raw)
+        if page == 0:
+            try:
+                FEED_UPDATED["at"] = data.get("feed", {}).get("updated", {}).get("$t")
+            except Exception:  # noqa: BLE001
+                FEED_UPDATED["at"] = None
         entries = data.get("feed", {}).get("entry", [])
         if not entries:
             break
@@ -901,7 +909,15 @@ def pick_primary(occ_list: list[tuple[dict, dict]]) -> tuple[dict, dict]:
     return ranked[0]
 
 
-def build(posts: list[dict], out_dir: Path, sqlite_path: Path | None = None):
+def _fallback_timestamp(posts: list[dict]) -> str:
+    """Deterministic fallback when the feed has no top-level updated value."""
+    if not posts:
+        return "1970-01-01T00:00:00Z"
+    newest = max(p.get("published", "") for p in posts)
+    return newest or "1970-01-01T00:00:00Z"
+
+
+def build(posts: list[dict], out_dir: Path, sqlite_path: Path | None = None, feed_updated_at: str | None = None):
     out_dir.mkdir(parents=True, exist_ok=True)
     # chronological release ids (oldest first, stable when new posts append)
     chron = sorted(posts, key=lambda p: (p["date"], p["published"], p["url"]))
@@ -1092,7 +1108,10 @@ def build(posts: list[dict], out_dir: Path, sqlite_path: Path | None = None):
     min_date = min((r["date"] for r in release_json), default=None)
     meta = {
         "schema_version": 1,
-        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # Deterministic timestamp: the source feed's own last-updated time.
+        # This keeps rebuilds byte-identical when the feed has not changed, so
+        # scheduled refresh jobs commit only on real data changes.
+        "generated_at": feed_updated_at or _fallback_timestamp(posts),
         "source": {
             "name": "Chrome Releases",
             "url": BLOG_URL,
@@ -1150,7 +1169,7 @@ def build(posts: list[dict], out_dir: Path, sqlite_path: Path | None = None):
     schema = {
         "description": "Normalized JSON database of Chrome security findings from Chrome Releases posts, 2026 onward.",
         "files": {
-            "meta.json": "Build metadata, counts, coverage and notes.",
+            "meta.json": "Build metadata, counts, coverage and notes. generated_at is the feed's last-updated time (deterministic across rebuilds).",
             "bugs.json": "Canonical bug records keyed by CVE with nested release appearances.",
             "bugs-lite.json": "Columnar compact version of bugs.json used by the static UI for fast startup.",
             "releases.json": "All Chrome Releases blog posts in range, chronological ids, versions and CVE ids.",
@@ -1344,7 +1363,7 @@ def main():
     print(f"Posts kept: {len(posts)} (oldest {min((p['date'] for p in posts), default='-')}, newest {max((p['date'] for p in posts), default='-')})")
     if not posts:
         raise SystemExit("No posts fetched")
-    build(posts, out, sqlite_path)
+    build(posts, out, sqlite_path, FEED_UPDATED["at"])
     print(f"\nWrote {out / 'meta.json'}, bugs.json, releases.json, schema.json" + (f", {sqlite_path.name}" if sqlite_path else ""))
 
 

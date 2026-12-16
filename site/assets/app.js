@@ -1455,7 +1455,7 @@
     }).join('') + `<p class="ins-note ins-note--top">Coverage is over all ${fmtInt(c.bugs_total)} canonical CVEs in the ledger, including compact Extended Stable entries that print only a bug id, severity and CVE.</p>`;
     $('#coverageList').querySelectorAll('.cov-row__fill[data-w]').forEach((f) => { f.style.width = f.dataset.w + '%'; });
     const kv = [
-      ['generated', meta.generated_at],
+      ['feed updated', meta.generated_at],
       ['first release', meta.range.first_release],
       ['last release', meta.range.last_release],
       ['posts in range', fmtInt(c.releases_all)],
@@ -1498,7 +1498,7 @@
     const meta = state.meta;
     const c = meta.counts;
     $('#rangeText').textContent = `${meta.range.first_release} → ${meta.range.last_release}`;
-    $('#builtText').textContent = `built ${meta.generated_at.slice(0, 10)}`;
+    $('#builtText').textContent = `feed updated ${meta.generated_at.slice(0, 10)}`;
     $('#tickerRange').textContent = `${meta.range.first_release} → ${meta.range.last_release}`;
     $('#tickerBugs').textContent = `${fmtInt(c.bugs_total)} CVEs · ${fmtInt(c.bugs_browser)} browser`;
     $('#tickerPaid').textContent = `${fmtInt(c.bugs_with_paid_reward)} CVEs · ${fmtUsd(c.total_reward_usd)}`;
