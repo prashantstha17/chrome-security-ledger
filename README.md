@@ -94,7 +94,7 @@ CI & automation:
 | --- | --- |
 | `.github/workflows/ci.yml` | data invariants + live-feed drift check, `pip-audit`, hadolint, Docker build + read-only smoke test, Trivy image/config SARIF upload + HIGH/CRITICAL gate, CodeQL (JS + Python), gitleaks |
 | `.github/workflows/dependency-review.yml` | blocks PRs adding high-severity vulnerable deps or AGPL/GPL-3.0 |
-| `.github/workflows/update-data.yml` | **05:40 and 17:40 UTC daily** + manual: rebuilds the database, validates it, commits only when changed (with data digest in the commit body), writes a job summary, then Pages redeploys |
+| `.github/workflows/update-data.yml` | **05:40 and 17:40 UTC daily** + manual: rebuilds the database, validates it, commits only when changed (with data digest in the commit body), writes a job summary, then dispatches the Pages deployment (`workflow_dispatch` is required because `GITHUB_TOKEN` pushes do not trigger `on: push` workflows) |
 | `.github/workflows/pages.yml` | deploys `site/` via GitHub Pages OIDC |
 | `.github/workflows/publish-image.yml` | on `v*` tags / manual: multi-arch GHCR push with provenance + SBOM, keyless cosign signature, attestation, Trivy gate |
 

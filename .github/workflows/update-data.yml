@@ -47,6 +47,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.repository.fork == false
     permissions:
       contents: write
+      # Needed to dispatch the Pages deployment after a data commit: pushes made
+      # with GITHUB_TOKEN do not trigger other workflows (GitHub recursion guard).
+      actions: write
 
     steps:
       - name: Checkout
@@ -123,6 +126,19 @@ jobs:
           # failure, which the concurrency group prevents for routine refreshes.
           git pull --rebase origin "$DEFAULT_BRANCH"
           git push origin "HEAD:$DEFAULT_BRANCH"
+
+      - name: Trigger Pages deployment for refreshed data
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # GITHUB_TOKEN pushes intentionally do not trigger `on: push` workflows.
+          # workflow_dispatch is the documented exception, so the data commit is
+          # deployed by explicitly dispatching the Pages workflow on the default branch.
+          gh workflow run pages.yml --ref "$DEFAULT_BRANCH"
+          echo "Dispatched Deploy static site to Pages on $DEFAULT_BRANCH"
 
       - name: Write job summary
         if: always()
